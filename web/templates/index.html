@@ -616,6 +616,13 @@
                                 <span class="status-indicator-dot dot-offline" id="navDot_google" style="width: 6.5px; height: 6.5px;" title="未连接"></span>
                             </span>
                         </div>
+                        <div class="settings-nav-item" id="tabNavCodex" onclick="switchSettingsTab('codex')">
+                            <i class="bi bi-terminal-fill" style="font-size: 13px;"></i>
+                            <span class="d-flex align-items-center justify-content-between flex-grow-1">
+                                <span>Codex 官方授权</span>
+                                <span class="status-indicator-dot dot-offline" id="navDot_codex" style="width: 6.5px; height: 6.5px;" title="未连接"></span>
+                            </span>
+                        </div>
                         <div class="settings-nav-item" id="tabNavModels" onclick="switchSettingsTab('models')">
                             <i class="bi bi-cpu-fill" style="font-size: 13.5px;"></i>
                             <span>AI 模型服务</span>
@@ -781,6 +788,40 @@
                         </div>
                     </div>
 
+                    <!-- 右侧内容面板: Codex 官方授权 (共用本机 ChatGPT 登录) -->
+                    <div class="settings-content-area d-none" id="panelSettingsCodex">
+                        <div class="d-flex justify-content-between align-items-start mb-3">
+                            <div>
+                                <div class="settings-section-title d-flex align-items-center gap-2">
+                                    <i class="bi bi-terminal-fill"></i>
+                                    <span>Codex 官方授权</span>
+                                </div>
+                                <div class="settings-section-desc">使用 ChatGPT 账号登录本机 Codex，与 Codex 桌面版共用同一登录。</div>
+                            </div>
+                            <button class="btn-fidelity-action" onclick="loadCodexStatus()" title="刷新授权状态">
+                                <i class="bi bi-arrow-clockwise"></i>
+                                <span>刷新</span>
+                            </button>
+                        </div>
+
+                        <div class="fidelity-oauth-card mb-3" id="codexOauthBox">
+                            <div class="d-flex align-items-center gap-3 overflow-hidden me-2">
+                                <div class="fidelity-google-icon-box"><i class="bi bi-terminal-fill"></i></div>
+                                <div class="text-truncate">
+                                    <div class="d-flex align-items-center gap-2 flex-wrap">
+                                        <span class="fw-semibold" style="font-size: 13px; color: var(--text-main); white-space: nowrap;">ChatGPT 账号</span>
+                                        <span class="mono-tag" id="codexAuthStatusBadge" style="font-size: 9.5px; padding: 1px 7px;">检测中...</span>
+                                    </div>
+                                    <div class="text-truncate" style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;" id="codexAuthMessage">正在检测本机 Codex 登录...</div>
+                                </div>
+                            </div>
+                            <button class="btn-fidelity-reauth" id="btnCodexLogin" onclick="triggerCodexLogin()">
+                                <i class="bi bi-box-arrow-up-right me-1"></i>
+                                <span>连接 ChatGPT 账号</span>
+                            </button>
+                        </div>
+                    </div>
+
                     <div class="settings-content-area d-none" id="panelSettingsModels">
                         <div class="d-flex justify-content-between align-items-start mb-3">
                             <div>
@@ -817,6 +858,17 @@
                                     <span class="provider-badge-tag default-tag" id="tag_antigravity">检测中</span>
                                 </div>
                                 <div style="font-size: 10.5px; color: #71717a; margin-top: 4px;" id="subtitle_antigravity">检测授权凭据中...</div>
+                            </div>
+
+                            <!-- 本机 Codex (共用 ChatGPT 登录) -->
+                            <div class="provider-choice-card" id="cardProvider_codex" onclick="selectProviderForEdit('codex')">
+                                <div class="d-flex justify-content-between align-items-center">
+                                    <span class="d-flex align-items-center gap-1.5" style="font-size: 12.5px; font-weight: 600; color: var(--text-main);">
+                                        <span class="status-indicator-dot dot-offline" id="statusDot_codex"></span>
+                                        本机 Codex
+                                    </span>
+                                </div>
+                                <div style="font-size: 10.5px; color: #71717a; margin-top: 4px;" id="subtitle_codex">检测登录中...</div>
                             </div>
 
                             <!-- 3. 第三方 / 自建网关 (支持删除) -->

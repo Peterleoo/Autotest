@@ -84,6 +84,12 @@ class LLMClient:
                 self.init_error = str(e)
                 self.model_name = self.override_model or getattr(ai_config, "DEEPSEEK_MODEL", "deepseek-chat")
 
+        elif self.provider == "codex":
+            # 共用本机 codex login 的 ChatGPT 登录；子进程在首次调用时才启动
+            from core import codex_app_server
+            self.client = codex_app_server.get_server()
+            self.model_name = self.override_model or ai_config.CODEX_MODEL
+
         else: # 默认 fallback 为 openai 兼容协议
             try:
                 from openai import OpenAI
@@ -166,8 +172,33 @@ class LLMClient:
                 except Exception as fb_err:
                     raise RuntimeError(f"Google 授权端点异常 ({e}) 且备用网关异常 ({fb_err})")
 
+        # 0. 本机 Codex app-server 分支
+        if self.provider == "codex":
+            try:
+                raw_text = self.client.decide(
+                    system_prompt, user_prompt, image_base64,
+                    model=self.model_name, effort=ai_config.CODEX_EFFORT, timeout=ai_config.TIMEOUT,
+                )
+            except Exception as e:
+                logger.warning(f"本机 Codex 调用异常 ({e})，自动降级至 Hermes 企业网关...")
+                try:
+                    fallback_client = LLMClient(provider="hermes")
+                    res = fallback_client.chat_decision(system_prompt, user_prompt, image_base64)
+                except Exception as fb_err:
+                    raise RuntimeError(f"本机 Codex 异常 ({e}) 且备用网关异常 ({fb_err})")
+                self.last_fallback_info = {
+                    "fallback": True,
+                    "original_provider": self.provider,
+                    "fallback_provider": "hermes",
+                    "model": fallback_client.model_name,
+                    "reason": f"本机 Codex 异常: {e}"
+                }
+                if isinstance(res, dict):
+                    res["_fallback_info"] = self.last_fallback_info
+                return res
+
         # 1. Claude / Hermes (Anthropic 格式) 调用分支
-        if self.provider in ["hermes", "claude", "anthropic"]:
+        elif self.provider in ["hermes", "claude", "anthropic"]:
             content = []
             if image_base64:
                 content.append({

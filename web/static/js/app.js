@@ -6933,6 +6933,7 @@ function renderChatStream(sessionData) {
         function switchSettingsTab(tabName) {
             const isApps = (tabName === "apps");
             const isGoogle = (tabName === "google");
+            const isCodex = (tabName === "codex");
             const isModels = (tabName === "models");
             const isGeneral = (tabName === "general");
             const isGuide = (tabName === "guide");
@@ -6951,18 +6952,21 @@ function renderChatStream(sessionData) {
 
             if (navApps) navApps.classList.toggle("active", isApps);
             if (navGoogle) navGoogle.classList.toggle("active", isGoogle);
+            document.getElementById("tabNavCodex")?.classList.toggle("active", isCodex);
             if (navModels) navModels.classList.toggle("active", isModels);
             if (navGeneral) navGeneral.classList.toggle("active", isGeneral);
             if (navGuide) navGuide.classList.toggle("active", isGuide);
 
             if (panelApps) panelApps.classList.toggle("d-none", !isApps);
             if (panelGoogle) panelGoogle.classList.toggle("d-none", !isGoogle);
+            document.getElementById("panelSettingsCodex")?.classList.toggle("d-none", !isCodex);
             if (panelModels) panelModels.classList.toggle("d-none", !isModels);
             if (panelGeneral) panelGeneral.classList.toggle("d-none", !isGeneral);
             if (panelGuide) panelGuide.classList.toggle("d-none", !isGuide);
 
             if (isApps) { if (currentSettingsAppTab === 'device') loadSettingsDeviceApps(); else loadApps(); }
             if (isGoogle) loadAntigravityStatus();
+            if (isCodex) loadCodexStatus();
             if (isModels) loadModelConfig();
             if (isGuide) updateTourStatusBadge();
         }
@@ -7007,6 +7011,14 @@ function renderChatStream(sessionData) {
                     return;
                 }
                 if (titleEl) titleEl.innerHTML = `<i class="bi bi-google me-1 text-primary"></i>Google 官方生效模型配置`;
+                if (keyAndUrlRow) keyAndUrlRow.classList.add("d-none");
+            } else if (provider === "codex") {
+                if (!currentSystemConfig?.codex?.ready) {
+                    // 未登录时引导至 Codex 官方授权页
+                    switchSettingsTab('codex');
+                    return;
+                }
+                if (titleEl) titleEl.innerHTML = `<i class="bi bi-terminal me-1"></i>本机 Codex 生效模型`;
                 if (keyAndUrlRow) keyAndUrlRow.classList.add("d-none");
             } else if (provider === "deepseek") {
                 if (titleEl) titleEl.innerHTML = `<i class="bi bi-cpu me-1 text-success"></i>配置 DeepSeek 官方 API 参数`;
@@ -7058,6 +7070,8 @@ function renderChatStream(sessionData) {
                     models = currentSystemConfig.antigravity?.available_models || ["gemini-3.8-flash-high", "gemini-2.5-flash", "gemini-2.5-pro"];
                 } else if (provider === "deepseek") {
                     models = currentSystemConfig.deepseek?.available_models || ["deepseek-chat", "deepseek-reasoner"];
+                } else if (provider === "codex") {
+                    models = currentSystemConfig.codex?.available_models || ["default"];
                 } else {
                     models = currentSystemConfig.openai?.available_models || ["gpt-4o", "gpt-4o-mini", "custom"];
                 }
@@ -7119,6 +7133,7 @@ function renderChatStream(sessionData) {
             if (models.length === 0 && currentSystemConfig) {
                 if (provider === "antigravity") models = currentSystemConfig.antigravity?.available_models || [];
                 else if (provider === "deepseek") models = currentSystemConfig.deepseek?.available_models || [];
+                else if (provider === "codex") models = currentSystemConfig.codex?.available_models || [];
                 else models = currentSystemConfig.openai?.available_models || [];
             }
             renderModelOptionsFromList(models, modelName);
@@ -7131,6 +7146,7 @@ function renderChatStream(sessionData) {
             if (models.length === 0 && currentSystemConfig) {
                 if (provider === "antigravity") models = [...(currentSystemConfig.antigravity?.available_models || [])];
                 else if (provider === "deepseek") models = [...(currentSystemConfig.deepseek?.available_models || [])];
+                else if (provider === "codex") models = [...(currentSystemConfig.codex?.available_models || [])];
                 else models = [...(currentSystemConfig.openai?.available_models || [])];
             }
             models = models.filter(m => m !== modelName);
@@ -7187,9 +7203,74 @@ function renderChatStream(sessionData) {
                 } else {
                     alert("Google 官方授权尚未连通，请点击【立即连接 Google 账号】完成授权。");
                 }
+            } else if (provider === "codex") {
+                await loadModelConfig();
+                alert(currentSystemConfig?.codex?.message || "未能读取本机 Codex 状态");
             } else {
                 fetchRemoteModelsAction();
             }
+        }
+
+        // ================= Codex 官方授权 (共用本机 ChatGPT 登录) =================
+        let codexLoginPollTimer = null;
+
+        function renderCodexStatus(data) {
+            const loggedIn = !!data.logged_in;
+            const waiting = data.login?.state === "waiting" || data.login?.state === "starting";
+            const badge = document.getElementById("codexAuthStatusBadge");
+            const msg = document.getElementById("codexAuthMessage");
+            const btn = document.getElementById("btnCodexLogin");
+            const navDot = document.getElementById("navDot_codex");
+            if (badge) {
+                badge.innerText = loggedIn ? "已连接" : (waiting ? "等待授权" : "未连接");
+                badge.className = `mono-tag ${loggedIn ? "mono-tag-active" : ""}`;
+            }
+            if (msg) {
+                const failed = data.login?.state === "failed" ? `授权失败：${data.login.message}` : "";
+                msg.innerText = loggedIn ? data.message : (failed || (waiting ? "请在新打开的页面完成 ChatGPT 登录..." : data.message));
+            }
+            if (btn) btn.querySelector("span").innerText = loggedIn ? "重新登录" : "连接 ChatGPT 账号";
+            if (navDot) navDot.className = `status-indicator-dot ${loggedIn ? "dot-online" : "dot-offline"}`;
+        }
+
+        async function loadCodexStatus() {
+            try {
+                const res = await fetch("/api/codex/status");
+                const data = await res.json();
+                renderCodexStatus(data);
+                return data;
+            } catch (e) {
+                const msg = document.getElementById("codexAuthMessage");
+                if (msg) msg.innerText = `读取 Codex 状态失败: ${e.message}`;
+                return null;
+            }
+        }
+
+        async function triggerCodexLogin() {
+            // 先同步打开窗口，避免异步拿到链接后被浏览器拦截弹窗
+            const authWin = window.open("about:blank", "_blank");
+            try {
+                const res = await fetch("/api/codex/login", { method: "POST" });
+                const data = await res.json();
+                if (!data.success || !data.auth_url) throw new Error(data.message || "未获取到授权链接");
+                if (authWin) authWin.location.href = data.auth_url;
+                else window.open(data.auth_url, "_blank");
+            } catch (e) {
+                if (authWin) authWin.close();
+                alert(`发起 Codex 登录失败: ${e.message}`);
+                return;
+            }
+            loadCodexStatus();
+            clearInterval(codexLoginPollTimer);
+            const startedAt = Date.now();
+            codexLoginPollTimer = setInterval(async () => {
+                const data = await loadCodexStatus();
+                const state = data?.login?.state;
+                if (data?.logged_in || state === "connected" || state === "failed" || Date.now() - startedAt > 5 * 60 * 1000) {
+                    clearInterval(codexLoginPollTimer);
+                    loadModelConfig();
+                }
+            }, 2000);
         }
 
         // 加载 ADB 运行环境与路径
@@ -7244,6 +7325,14 @@ function renderChatStream(sessionData) {
                     const dot = document.getElementById("statusDot_antigravity");
                     if (dot) dot.className = `status-indicator-dot ${data.antigravity.ready ? 'dot-online' : 'dot-offline'}`;
                 }
+                if (data.codex) {
+                    const dot = document.getElementById("statusDot_codex");
+                    if (dot) dot.className = `status-indicator-dot ${data.codex.ready ? 'dot-online' : 'dot-offline'}`;
+                    const sub = document.getElementById("subtitle_codex");
+                    if (sub) sub.innerText = data.codex.ready ? "共用 ChatGPT 登录" : "未登录 · 点击前往授权";
+                    const navDot = document.getElementById("navDot_codex");
+                    if (navDot) navDot.className = `status-indicator-dot ${data.codex.ready ? 'dot-online' : 'dot-offline'}`;
+                }
 
                 // 4. 初始化当前选中的服务商编辑表单
                 selectProviderForEdit(currentActiveProvider);
@@ -7273,6 +7362,16 @@ function renderChatStream(sessionData) {
                     models: dynamicLoadedModels["antigravity"] || data.antigravity?.available_models || ["gemini-3.8-flash-high", "gemini-2.5-flash", "gemini-2.5-pro"]
                 }
             ];
+
+            if (data.codex?.ready) {
+                providerConfigs.push({
+                    id: "codex",
+                    name: "本机 Codex",
+                    badge: "ChatGPT 登录",
+                    ready: true,
+                    models: dynamicLoadedModels["codex"] || data.codex.available_models || ["default"]
+                });
+            }
 
             if (dynamicLoadedModels["openai"] && dynamicLoadedModels["openai"].length > 0) {
                 providerConfigs.push({

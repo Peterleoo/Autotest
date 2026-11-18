@@ -4,6 +4,7 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 import os
 import json
+import asyncio
 import shutil
 import subprocess
 from typing import Optional
@@ -48,6 +49,9 @@ async def system_preflight():
     elif provider == "deepseek":
         ai_ready = bool(ai_config.DEEPSEEK_API_KEY)
         ai_msg = "DeepSeek 驱动已就绪" if ai_ready else "DeepSeek 未配置 API Key"
+    elif provider == "codex":
+        from core.codex_app_server import login_status
+        ai_ready, ai_msg = await asyncio.to_thread(login_status)
     elif provider in ["openai", "claude"]:
         key = ai_config.OPENAI_API_KEY if provider == "openai" else ai_config.ANTHROPIC_API_KEY
         ai_ready = bool(key)
@@ -112,6 +116,8 @@ async def get_config():
     oauth = AntigravityOAuth()
     ag_state = oauth.get_state()
     model_info = ai_config.get_current_model_info()
+    from core.codex_app_server import login_status, list_models as list_codex_models
+    codex_ready, codex_msg = await asyncio.to_thread(login_status)
 
     return {
         "provider": ai_config.PROVIDER,
@@ -138,6 +144,12 @@ async def get_config():
             "ready": bool(ai_config.OPENAI_API_KEY),
             "model": ai_config.OPENAI_MODEL,
             "available_models": ["gpt-4o", "gpt-4o-mini", "o3-mini", "custom"]
+        },
+        "codex": {
+            "ready": codex_ready,
+            "message": codex_msg,
+            "model": ai_config.CODEX_MODEL,
+            "available_models": list_codex_models()
         }
     }
 
@@ -175,6 +187,8 @@ async def update_config(
         if model: keys_to_set["DEEPSEEK_MODEL"] = model
         if api_key: keys_to_set["DEEPSEEK_API_KEY"] = api_key
         if base_url: keys_to_set["DEEPSEEK_BASE_URL"] = base_url
+    elif provider == "codex":
+        if model: keys_to_set["CODEX_MODEL"] = model
     else:
         if model: keys_to_set["OPENAI_MODEL"] = model
         if api_key: keys_to_set["OPENAI_API_KEY"] = api_key
@@ -217,7 +231,11 @@ def fetch_remote_models(
         state = oauth.get_state()
         models = state.get("models", ["gemini-3.8-flash-high", "gemini-2.5-flash", "gemini-2.5-pro"])
         return {"success": True, "models": models, "message": f"成功获取 Google 官方 {len(models)} 个可用多模态模型"}
-    
+    if provider == "codex":
+        from core.codex_app_server import list_models as list_codex_models
+        models = list_codex_models()
+        return {"success": True, "models": models, "message": f"已读取本机 Codex {len(models)} 个支持图片的模型"}
+
     effective_url = base_url
     if not effective_url:
         if provider == "deepseek":
@@ -277,6 +295,25 @@ def fetch_remote_models(
         "models": fallback,
         "message": "服务商接口未能即时响应，已加载常用模型列表"
     }
+
+
+@router.get("/api/codex/status")
+def codex_status():
+    """本机 Codex 的 ChatGPT 登录状态，以及设置页发起的登录流程进度"""
+    from core.codex_app_server import login_status, login_flow
+    logged_in, message = login_status()
+    return {"logged_in": logged_in, "message": message, "login": login_flow.status()}
+
+
+@router.post("/api/codex/login")
+def codex_login():
+    """发起 ChatGPT 登录，返回需在浏览器打开的授权链接"""
+    from core.codex_app_server import login_flow, CodexError
+    try:
+        return {"success": True, **login_flow.start()}
+    except CodexError as e:
+        logger.warning(f"发起 Codex 登录失败: {e}")
+        return JSONResponse({"success": False, "message": str(e)}, status_code=500)
 
 
 @router.get("/api/settings/env_status")

@@ -79,6 +79,15 @@ class AIConfig:
     def OPENAI_MODEL(self) -> str:
         return os.getenv("OPENAI_MODEL", "gpt-4o")
 
+    # 5. 本机 Codex（共用 codex login 的 ChatGPT 登录，经 app-server 调用；需手动切换启用）
+    @property
+    def CODEX_MODEL(self) -> str:
+        return os.getenv("CODEX_MODEL", "default")
+
+    @property
+    def CODEX_EFFORT(self) -> str:
+        return os.getenv("CODEX_EFFORT", "low")
+
     # 超时与采样
     @property
     def TIMEOUT(self) -> int:
@@ -96,6 +105,8 @@ class AIConfig:
             return {"provider": "antigravity", "name": "Google Antigravity 官方授权", "model": self.ANTIGRAVITY_MODEL}
         elif p == "deepseek":
             return {"provider": "deepseek", "name": "DeepSeek 官方 API", "model": self.DEEPSEEK_MODEL}
+        elif p == "codex":
+            return {"provider": "codex", "name": "本机 Codex（ChatGPT 登录）", "model": self.CODEX_MODEL}
         else:
             return {"provider": "openai", "name": "OpenAI / 本地大模型", "model": self.OPENAI_MODEL}
 
