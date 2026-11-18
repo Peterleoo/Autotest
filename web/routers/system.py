@@ -320,7 +320,8 @@ def codex_login():
 def get_env_status():
     """获取本地 ADB 与运行环境状态"""
     import subprocess, shutil
-    adb_path = shutil.which("adb")
+    from core.app_manager import resolve_adb
+    adb_path = shutil.which(resolve_adb())
     adb_version = "未检测到 ADB 命令 (请确认已加入环境变量 PATH)"
     adb_ready = False
     

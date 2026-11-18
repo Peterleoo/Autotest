@@ -8,10 +8,8 @@
 4. 杜绝单点阻塞导致整套测试资产殉爆。
 """
 
-import os
 import re
 import time
-import shutil
 import logging
 import threading
 import subprocess
@@ -68,15 +66,8 @@ class DeviceWatchdog:
         self.heal_history: List[Dict[str, Any]] = []
 
     def _resolve_adb(self) -> str:
-        adb = shutil.which("adb")
-        if adb:
-            return adb
-        sdk_root = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
-        if sdk_root:
-            cand = Path(sdk_root) / "platform-tools" / ("adb.exe" if os.name == "nt" else "adb")
-            if cand.exists():
-                return str(cand)
-        return "adb"
+        from core.app_manager import resolve_adb
+        return resolve_adb()
 
     def feed_heartbeat(self, context_hint: str = ""):
         """喂狗刷新心跳时间戳"""

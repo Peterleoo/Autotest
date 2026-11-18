@@ -10,6 +10,28 @@ from config.settings import settings
 
 logger = logging.getLogger("AppManager")
 
+
+def resolve_adb() -> str:
+    """解析 adb 路径：ADB_PATH 显式指定优先（本机 SDK 损坏时可指向其他可用 adb），其次 PATH，再次 SDK 常见路径"""
+    explicit = os.getenv("ADB_PATH", "").strip()
+    if explicit:
+        if Path(explicit).is_file():
+            return explicit
+        logger.warning(f"ADB_PATH 指向的文件不存在，改为自动查找: {explicit}")
+
+    adb_in_path = shutil.which("adb")
+    if adb_in_path:
+        return adb_in_path
+
+    home = Path.home()
+    sdk_env = os.getenv("ANDROID_HOME") or os.getenv("ANDROID_SDK_ROOT")
+    sdk_root = Path(sdk_env) if sdk_env and Path(sdk_env).exists() else (home / "AppData/Local/Android/Sdk")
+    fallback = sdk_root / "platform-tools" / ("adb.exe" if os.name == "nt" else "adb")
+    if fallback.exists():
+        return str(fallback)
+    return "adb"
+
+
 class AppManager:
     """
     负责应用的生命周期管理：安装、卸载、清理、提取包信息
@@ -20,19 +42,7 @@ class AppManager:
         self.adb_bin = self._find_adb()
 
     def _find_adb(self) -> str:
-        """解析 adb 路径，优先环境变量，其次检查 SDK 常见路径"""
-        import shutil
-        adb_in_path = shutil.which("adb")
-        if adb_in_path:
-            return adb_in_path
-        
-        home = Path.home()
-        sdk_env = os.getenv("ANDROID_HOME") or os.getenv("ANDROID_SDK_ROOT")
-        sdk_root = Path(sdk_env) if sdk_env and Path(sdk_env).exists() else (home / "AppData/Local/Android/Sdk")
-        fallback = sdk_root / "platform-tools" / ("adb.exe" if os.name == "nt" else "adb")
-        if fallback.exists():
-            return str(fallback)
-        return "adb"
+        return resolve_adb()
 
     def get_apk_info(self, apk_path: Path) -> Dict[str, str]:
         """使用 aapt 提取 APK 包名、版本与启动 Activity"""
