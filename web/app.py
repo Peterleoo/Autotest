@@ -5,6 +5,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from web.csrf import CSRFOriginMiddleware, allowed_origins_from_env
+from web.loopback_guard import LoopbackOnlyMiddleware, remote_access_allowed
 from core.report_generator import REPORTS_DIR
 from web.shared import (
     BASE_DIR,
@@ -12,6 +13,8 @@ from web.shared import (
 
 app = FastAPI(title="Autotest Web Console", description="移动端 AI 自动化测试操作平台")
 app.add_middleware(CSRFOriginMiddleware, extra_allowed_origins=allowed_origins_from_env())
+# 最后注册 = 最外层：非本机请求在进入任何业务逻辑前就被拒绝
+app.add_middleware(LoopbackOnlyMiddleware, allow_remote=remote_access_allowed())
 templates = Jinja2Templates(directory=str(BASE_DIR / "web" / "templates"))
 
 app.mount("/reports", StaticFiles(directory=str(REPORTS_DIR)), name="reports")
