@@ -5,7 +5,9 @@
 [![ADB Driver](https://img.shields.io/badge/Driver-Native%20ADB%20Speed-success.svg)](https://developer.android.com/tools/adb)
 [![Zero Token Regression](https://img.shields.io/badge/Solidified-Zero%20Token%20Replay-orange.svg)](tests/solidified/)
 
-**Autotest AI** 是一套面向移动端应用（Android / iOS）的**全智能自动化测试与确定性脚本固化工作台**。融合大语言模型（DeepSeek、Gemini / Antigravity、Claude、OpenAI 等）与原生 ADB 极速真机驱动，实现**“自然语言意图驱动 ➔ 多模态真机全自动测试 ➔ 智能自然语言问答式诊断 ➔ 零 Token 确定性 Python 脚本一键固化”**的全链路闭环。
+**Autotest AI** 是一套面向移动端应用的**AI 自动化测试与脚本固化工作台**（当前以 Android 真机为主，iOS 流程尚为演示）。融合大语言模型（Hermes、Gemini / Antigravity、本机 Codex、DeepSeek、Claude、OpenAI 等）与原生 ADB 极速真机驱动，实现**“自然语言意图驱动 ➔ 多模态真机全自动测试 ➔ 智能自然语言问答式诊断 ➔ 零 Token 确定性 Python 脚本一键固化”**的全链路闭环。
+
+> 按代码核对的完整功能清单与现状说明见 [docs/FEATURES.md](docs/FEATURES.md)。
 
 ---
 
@@ -20,10 +22,10 @@
   - **AI 测试模式**：自然语言意图驱动、实时设备调度与多轮意图纠偏；
   - **本地用例看板**：已固化自动化资产集中管理，支持分类检索、一键 AI 复用与本地毫秒级直接回放。
 
-### 2. ⚡ 纯真机原生 ADB 极速引擎（坚决杜绝免机仿真）
-- **真机实测绝对优先（杜绝仿真）**：全面拥抱真实端侧体验，内置纯真机在线检测硬拦截，未连真机或设备离线（`device offline`）时**禁止盲测并拒绝建任务，坚决剔除任何隐式 Mock 降级**；
-- **待测包强拦截（Pre-flight Check）**：应用安装失败或真机未就绪时立即以非零状态码阻断退出，**彻底杜绝“应用未装上却继续执行后续测试”的假跑现象**；
-- **原生 ADB 极速驱动**：利用原生 ADB 管道直连真机，彻底免疫系统安装弹窗与权限拦截；
+### 2. ⚡ 真机优先的原生 ADB 引擎
+- **真机实测优先**：内置真机在线检测，未连真机或设备离线（`device offline`）时拒绝建任务；仅在显式选择本地模式（`test_mode=local`）或设备 ID 含 `mock` / `simulator` 时才走模拟流水线；
+- **待测包前置检查（Pre-flight Check）**：应用安装失败或真机未就绪时以非零状态码阻断，避免“应用未装上却继续执行后续测试”；
+- **原生 ADB 驱动**：通过原生 ADB 管道直连真机；adb 路径可用 `ADB_PATH` 显式指定，全项目统一解析；
 - **即插即用自动巡检**：多设备矩阵并发支持，精准感知 USB 连线状态与设备离线健康检查。
 
 ### 3. 🧠 设备画像自动识别与故障自进化知识库（Self-Learning）
@@ -69,7 +71,7 @@
 
 ### 8. 🛡️ 零 Token 确定性脚本固化（Solidification）
 - 测试通过后，动作追踪器将操作时序自动编译固化为纯 Python 原生回归脚本（存放在 `tests/solidified/` 目录下）；
-- 后续可脱离大模型调用，以**零 Token、零延迟、100% 确定性**直接用于 CI/CD 与高频冒烟回归。
+- 后续可脱离大模型调用，以**零 Token**、按固定步骤回放的方式用于 CI/CD 与高频冒烟回归（回放结果仍受真机与应用版本变化影响）。
 
 ### 9. ⚖️ 借鉴 DeepSeek Harness (DSH) 的三权分立与假阳性防护门禁
 - **独立任务核验门禁（TaskVerifier Gate）**：
@@ -104,11 +106,11 @@
 ### 12. ⚡ 分层感知三级火箭架构 (Layered Perception Architecture)
 - **Level 1 (UI 树极速短路)**：
   - 若真机 UIAutomator 原生控件树信息充沛（富含文本、ID、清晰控件层级），感知层自动短路，跳过全量大图截屏与图片网络上传；
-  - 采用结构化纯文本毫秒级直接决策，单步决策耗时从 5~8 秒直降至 **400~800ms**，Token 消耗节省超 **80%**；
+  - 采用结构化纯文本直接决策，省去截图上传，单步决策更快、Token 消耗更少（具体收益视页面而定）；
 - **Level 2 (端侧本地 OCR 补齐兜底)**：
   - 当页面为自绘 Webview / Flutter / H5 等导致原生 UI 树节点稀疏时，自动激活端侧轻量 OCR 补齐文字位置并以轻量文本决策；
 - **Level 3 (视觉多模态大模型攻坚)**：
-  - 仅在纯图标按钮、复杂图形滑块验证码或遇到阻断重试时，无缝升格为全量截屏 + 多模态视觉模型（Vision）攻坚，确保 100% 视觉兜底与稳定性。
+  - 仅在纯图标按钮、复杂图形滑块验证码或遇到阻断重试时，升格为全量截屏 + 多模态视觉模型（Vision）作为视觉兜底。
 
 ### 13. 🤝 人机协同挂起与连续对话意图拦截中枢 (HITL & Intent Gate)
 - **人机协同挂起（Human-in-the-Loop, HITL）**：
@@ -125,6 +127,29 @@
   - 依托 `TimelineManager` 建立受控的强类型 Block 契约（`user_message`, `system_notice`, `thought`, `todo_list`, `step_execution`, `suite_builder`, `doc_mismatch_guard`, `test_summary`, `fault_diagnosis`, `report`）；
   - 任何非规范数据结构自动安全降级，前端与后端数据契约严丝合缝，杜绝未知类型导致界面白屏。
 
+### 15. 🔌 本机 Codex 模型通道
+- 复用本机 Codex 桌面版的 ChatGPT 登录（`codex app-server`，JSON-RPC over stdio），无需另配 API Key；
+- 设置页提供「Codex 官方授权」入口，可查看登录状态并发起登录；通道默认关闭，需在设置中手动切换；
+- 以只读沙箱、无审批模式运行，并关闭插件与用户 MCP 服务，只用于测试决策。
+
+### 16. 🔒 本机访问控制与 CSRF 防护
+- **仅本机访问**：即使服务被外部工具以 `--host 0.0.0.0` 拉起，非回环地址的 HTTP / WebSocket 请求也一律拒绝（403），防止局域网设备借用本机模型账号；确需远程访问时设 `AUTOTEST_ALLOW_REMOTE=1`；
+- **CSRF 防护**：校验写请求的 Origin / Referer。
+
+### 17. 🔋 投屏推流、看门狗与应用经验库
+- **scrcpy 硬件推流**（可选）：用真机硬件 H.264 推流代替反复截屏，降低真机耗电；未就绪时自动回退截屏；
+- **感知缓存**：减少重复截屏与 uiautomator dump；
+- **执行看门狗**：监测设备掉线与卡死并尝试自愈；
+- **应用经验库**：按应用记录踩坑经验，后续执行同一应用时注入提示。
+
+---
+
+## ⚠️ 当前限制
+
+- **iOS 执行为演示流程**：`core/task_device_pipeline.py` 的 iOS 流水线只输出预设日志并直接判定通过，尚未真正连接 Appium / WDA；设备列表中的 iOS 节点按配置生成，不代表真实在线设备。
+- **模拟流水线**：本地模式或设备 ID 含 `mock` / `simulator` 时走模拟执行，结果不代表真机表现。
+- **邀请码不是安全边界**：未配置 `PM_HARNESS_AUTH_URL` 时，邀请码只按本地前缀规则校验。
+
 ---
 
 ## 📁 项目目录结构
@@ -136,7 +161,10 @@ f:\Autotest
 │   ├── settings.py              # 全局路径、设备超时与端口配置
 │   └── ai_config.py             # 多大模型厂商接入 (DeepSeek / Gemini / Claude / OpenAI)
 ├── core/
-│   ├── app_manager.py           # 原生应用生命周期与包管理
+│   ├── app_manager.py           # 原生应用生命周期与包管理 (含 adb 路径解析)
+│   ├── codex_app_server.py      # 本机 Codex 模型通道 (codex app-server)
+│   ├── device_watchdog.py       # 真机执行看门狗与自愈
+│   ├── scrcpy_stream.py         # scrcpy 硬件 H.264 推流
 │   ├── device_knowledge_manager.py # 🌟 设备画像识别与故障自进化知识库管理器
 │   ├── native_adb_driver.py     # 原生 ADB 极速真机驱动引擎 (含手势探针)
 │   ├── task_manager.py          # 任务调度中心、DSH 计划突变与断言守卫
@@ -148,6 +176,7 @@ f:\Autotest
 │   ├── screen_parser.py         # 视觉截屏与 OCR 感知 (含分层感知评估)
 │   ├── action_executor.py       # 原子动作执行器 (点击/滑动/输入/断言)
 │   ├── test_agent.py            # AI 测试智能体核心循环 (含分层感知调度与门禁审查)
+│   ├── chinese_input.py         # 真机中文输入
 │   └── solidifier.py            # 动作轨迹一键固化编译引擎
 ├── data/
 │   ├── device_knowledge.json    # 🌟 持久化设备特征与机型避坑规则知识库
@@ -161,10 +190,15 @@ f:\Autotest
 │   ├── solidified/              # 固化生成的标准自动化测试脚本 (.py)
 │   └── test_engine.py           # 基础驱动自检单元测试
 ├── web/
-│   ├── app.py                   # FastAPI 后端服务与 RESTful 接口
+│   ├── app.py                   # FastAPI 应用入口与中间件注册
+│   ├── routers/                 # 各业务接口 (设备/应用/会话/用例/报告/系统)
+│   ├── loopback_guard.py        # 仅本机访问中间件
+│   ├── csrf.py                  # CSRF Origin/Referer 校验
 │   ├── static/                  # 静态资源 (CSS / JS / 依赖库)
 │   └── templates/
 │       └── index.html           # 桌面级 Web 交互工作台前端单页
+├── docs/                        # 功能清单、产品定义、路线图等文档
+├── tools/                       # Antigravity 桥接、scrcpy-server 下载等辅助工具
 ├── start_web.bat                # Web 端一键启动脚本 (Windows)
 ├── requirements.txt             # Python 依赖清单
 └── README.md                    # 项目说明文档
@@ -177,7 +211,7 @@ f:\Autotest
 ### 1. 环境准备
 确保本机已安装：
 - **Python 3.14**（当前开发与测试所用版本；代码语法兼容 3.10+，但未在旧版本上实测）
-- **Android SDK Platform-Tools (ADB)**：确保终端执行 `adb devices` 能够正常输出设备列表。
+- **Android SDK Platform-Tools (ADB)**：确保终端执行 `adb devices` 能够正常输出设备列表。若本机 SDK 损坏或需使用其他 adb，可在 `.env` 中设置 `ADB_PATH` 指向可用的 `adb.exe`（注意 adb 客户端与服务端版本需一致）。
 
 安装 Python 依赖：
 ```bash
@@ -185,7 +219,7 @@ pip install -r requirements.txt
 python -m playwright install chromium   # 仅运行前端 UI 测试时需要
 ```
 
-### 2. 物理真机准备（杜绝免机仿真）
+### 2. 物理真机准备
 1. 用 USB 数据线将 Android 手机连接至电脑；
 2. 在手机中开启【开发者选项】➔【USB 调试】；
 3. **国产定制机型重要提示**：
@@ -206,7 +240,7 @@ python -m playwright install chromium   # 仅运行前端 UI 测试时需要
    - 默认只监听 `127.0.0.1:19387`，**不要改成 `0.0.0.0`**，否则局域网内任何人都能消耗你的模型额度；
    - 如需额外防护，在 `.env` 中设置 `ANTIGRAVITY_BRIDGE_KEY`，并让 `ANTIGRAVITY_API_KEY` 与之保持一致。
 
-不使用 Antigravity 时，也可以在 `.env` 中改配 DeepSeek / Claude / OpenAI 等其他模型。
+不使用 Antigravity 时，也可以在 `.env` 中改配 DeepSeek / Claude / OpenAI 等其他模型；若本机已安装并登录 Codex 桌面版，也可在设置页切换到「本机 Codex」通道。
 
 ### 4. 一键启动 Web 工作台
 双击根目录下的 `start_web.bat`，或在命令行运行：
