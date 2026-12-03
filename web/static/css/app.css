@@ -7248,6 +7248,103 @@
             display: block;
         }
 
+        /* 本地回归设备状态胶囊、执行横幅与微图标 */
+        .local-device-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 2px 9px;
+            border-radius: 9999px;
+            font-size: 11px;
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            color: var(--text-sub);
+        }
+        body.theme-light .local-device-pill, body[data-theme="light"] .local-device-pill {
+            background: rgba(0, 0, 0, 0.04);
+            border-color: rgba(0, 0, 0, 0.08);
+            color: #475569;
+        }
+        .local-device-pill.is-online { color: #34d399; border-color: rgba(52, 211, 153, 0.25); }
+        .local-device-pill.is-offline { color: #f87171; border-color: rgba(248, 113, 113, 0.25); }
+        body.theme-light .local-device-pill.is-online, body[data-theme="light"] .local-device-pill.is-online { color: #059669; }
+        body.theme-light .local-device-pill.is-offline, body[data-theme="light"] .local-device-pill.is-offline { color: #dc2626; }
+
+        .local-run-banner {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 8px 12px;
+            border-radius: 8px;
+            font-size: 12px;
+            background: rgba(255, 255, 255, 0.04);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            color: var(--text-main);
+        }
+        body.theme-light .local-run-banner, body[data-theme="light"] .local-run-banner {
+            background: #f8fafc;
+            border-color: rgba(0, 0, 0, 0.08);
+        }
+        .local-run-banner.is-pass { border-color: rgba(52, 211, 153, 0.35); background: rgba(16, 185, 129, 0.08); }
+        .local-run-banner.is-fail { border-color: rgba(248, 113, 113, 0.35); background: rgba(239, 68, 68, 0.08); }
+        .local-run-banner.is-running { border-color: rgba(99, 102, 241, 0.35); background: rgba(99, 102, 241, 0.08); }
+
+        .case-status-indicator.is-idle { background: #64748b; box-shadow: none; }
+        .case-status-indicator.is-pass { background: #10b981; }
+        .case-status-indicator.is-fail { background: #ef4444; box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.22); }
+        .case-status-indicator.is-running {
+            background: #6366f1;
+            box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.28);
+        }
+        .case-warn-tag {
+            font-size: 10px;
+            padding: 1px 6px;
+            border-radius: 4px;
+            background: rgba(245, 158, 11, 0.14);
+            color: #fbbf24;
+            border: 1px solid rgba(245, 158, 11, 0.25);
+            flex-shrink: 0;
+        }
+        body.theme-light .case-warn-tag, body[data-theme="light"] .case-warn-tag {
+            color: #b45309;
+            background: rgba(245, 158, 11, 0.12);
+        }
+        .btn-case-icon {
+            height: 24px;
+            width: 24px;
+            padding: 0;
+            border-radius: 5px;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            background: rgba(255, 255, 255, 0.03);
+            color: var(--text-sub);
+            font-size: 11px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            transition: all 0.15s ease;
+        }
+        .btn-case-icon:hover {
+            color: var(--text-main);
+            background: rgba(255, 255, 255, 0.1);
+            border-color: var(--border-hover);
+        }
+        .btn-case-icon.is-danger:hover {
+            color: #f87171;
+            background: rgba(239, 68, 68, 0.12);
+            border-color: rgba(239, 68, 68, 0.35);
+        }
+        body.theme-light .btn-case-icon, body[data-theme="light"] .btn-case-icon {
+            background: #ffffff;
+            border-color: rgba(0, 0, 0, 0.08);
+            color: #475569;
+        }
+        body.theme-light .btn-case-icon:hover, body[data-theme="light"] .btn-case-icon:hover {
+            background: #f1f5f9;
+            color: #0f172a;
+        }
+
         /* ================= Antigravity 原生原子动作瓦片与时间线节点 (Action Tiles) ================= */
         .stream-step-node, .agent-trace-box {
             margin: 6px 0 10px;

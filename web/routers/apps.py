@@ -238,4 +238,17 @@ async def get_app_projects():
             "is_current": True
         })
 
+    # 区分同名工程展示名，并优先将已有用例的工程排在前列
+    from collections import Counter
+    name_counts = Counter(p["name"] for p in projects)
+    for p in projects:
+        if name_counts[p["name"]] > 1:
+            ver = str(p.get("version") or "").strip()
+            suffix = ver if (ver and ver not in ("v1.0.0", "真机已安装")) else p["id"]
+            p["display_label"] = f"{p['name']} · {suffix}"
+        else:
+            p["display_label"] = p["name"]
+
+    projects.sort(key=lambda p: (-(1 if (p.get("case_count") or 0) > 0 else 0), -(p.get("case_count") or 0), not p.get("is_current", False)))
+
     return {"projects": projects, "current_project_id": projects[0]["id"] if projects else "demo_app"}

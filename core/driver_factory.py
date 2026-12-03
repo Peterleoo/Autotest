@@ -1,3 +1,4 @@
+import os
 import logging
 from typing import Optional
 from appium import webdriver
@@ -26,13 +27,14 @@ class DriverFactory:
         logger.info(f"正在为平台 [{plat}] 连接驱动 (目标设备: {device_id or '自动识别'}) ...")
 
         if plat == "android":
-            pkg = package_name or settings.ANDROID_APP_PACKAGE
-            act = activity_name or settings.ANDROID_APP_ACTIVITY
+            pkg = package_name or os.getenv("ANDROID_APP_PACKAGE") or settings.ANDROID_APP_PACKAGE
+            act = activity_name or os.getenv("ANDROID_APP_ACTIVITY") or settings.ANDROID_APP_ACTIVITY
+            target_dev = device_id or os.getenv("ANDROID_DEVICE_ID") or None
 
             # 🚀 第一性原理突破：优先使用零安装、零弹窗、免疫一切厂商拦截的原生 ADB 极速真机驱动！
             try:
                 from core.native_adb_driver import NativeADBDriver
-                native_driver = NativeADBDriver(device_id=device_id)
+                native_driver = NativeADBDriver(device_id=target_dev)
                 if native_driver.device_id:
                     logger.info(f"✨ 成功激活原生 ADB 极速真机驱动 [设备: {native_driver.device_id}]，免驱动安装，彻底免疫弹窗！")
                     if auto_launch and pkg:

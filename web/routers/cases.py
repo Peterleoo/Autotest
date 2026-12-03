@@ -1,14 +1,16 @@
 # -*- coding: utf-8 -*-
 """固化用例、交付物回放、测试套件与回归接口"""
 from fastapi import APIRouter
+import os
 import re
 import sys
 import time
 import json
+import asyncio
 import subprocess
 from datetime import datetime
 from pathlib import Path
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List, Tuple
 from fastapi import Request, Form, Body
 from fastapi.responses import JSONResponse
 from web.path_safety import safe_path
@@ -23,6 +25,7 @@ from web.shared import (
     BASE_DIR,
     KNOWN_APP_META,
     UPLOADS_DIR,
+    app_mgr,
     logger,
     resolve_target_device_id,
     task_mgr,
@@ -468,27 +471,192 @@ def parse_case_timestamp(file_path: Path, meta: dict) -> tuple:
     return mtime, dt.strftime("%Y-%m-%d %H:%M")
 
 
+def _resolve_solidified_script(filename: str, app_id: Optional[str] = None) -> Tuple[Path, Path]:
+    """安全解析固化脚本绝对路径及所属工程目录（兼容根目录与各 app_id 子目录）"""
+    # 先对 filename 做防穿越校验
+    root_candidate = safe_path(settings.SOLIDIFIED_DIR, filename)
+
+    if app_id:
+        app_dir = safe_path(settings.SOLIDIFIED_DIR, app_id)
+        if not ("/" in filename or "\\" in filename):
+            sub_candidate = safe_path(app_dir, Path(filename).name)
+        else:
+            sub_candidate = root_candidate
+        if sub_candidate.exists() and sub_candidate.is_file():
+            return sub_candidate, sub_candidate.parent
+        # 若显式指定 app_id 但只存在根目录兼容路径
+        if root_candidate.exists() and root_candidate.is_file():
+            return root_candidate, root_candidate.parent
+        return sub_candidate, app_dir
+
+    if root_candidate.exists() and root_candidate.is_file():
+        return root_candidate, root_candidate.parent
+
+    # 未指定 app_id 时，按纯文件名在各子目录下检索
+    if not ("/" in filename or "\\" in filename) and settings.SOLIDIFIED_DIR.exists():
+        for sub in sorted(settings.SOLIDIFIED_DIR.iterdir()):
+            if sub.is_dir() and not sub.name.startswith((".", "_")) and sub.name != "__pycache__":
+                cand = sub / root_candidate.name
+                if cand.exists() and cand.is_file():
+                    return cand, sub
+
+    return root_candidate, root_candidate.parent
+
+
+def _resolve_app_package_for_dir(app_id: Optional[str]) -> str:
+    """提取 app_id 对应的 Android 包名，用于 pytest 子进程驱动精确拉起待测应用"""
+    if not app_id:
+        return ""
+    if app_id in KNOWN_APP_META:
+        return str(KNOWN_APP_META[app_id].get("package") or "")
+    apk_candidate = settings.APPS_DIR / f"{app_id}.apk"
+    if apk_candidate.exists():
+        try:
+            info = app_mgr.get_apk_info(apk_candidate)
+            return str(info.get("package") or "")
+        except Exception:
+            logger.debug("解析 APK 信息跳过 @ _resolve_app_package_for_dir", exc_info=True)
+    return ""
+
+
+def _list_online_android_devices() -> List[str]:
+    """查询当前通过 ADB 在线的 Android 真机序列号列表"""
+    try:
+        res = subprocess.run([app_mgr.adb_bin, "devices"], capture_output=True, text=True, timeout=5)
+        if res.returncode != 0:
+            return []
+        devs = []
+        for line in (res.stdout or "").splitlines()[1:]:
+            parts = line.split()
+            if len(parts) >= 2 and parts[1] == "device":
+                devs.append(parts[0])
+        return devs
+    except Exception as e:
+        logger.warning(f"探测在线真机失败: {e}")
+        return []
+
+
+def _extract_pytest_error_summary(stdout: str, stderr: str) -> str:
+    combined = "\n".join([stdout or "", stderr or ""])
+    for line in reversed(combined.splitlines()):
+        stripped = line.strip()
+        if any(k in stripped for k in ("AssertionError:", "RuntimeError:", "FAILED ", "ERROR:", "Exception:")):
+            return stripped[:180]
+    for line in reversed(combined.splitlines()):
+        stripped = line.strip()
+        if stripped and not stripped.startswith("="):
+            return stripped[:180]
+    return ""
+
+
+def _execute_pytest_script(
+    script_path: Path,
+    case_dir: Path,
+    device_id: Optional[str] = None,
+    app_package: Optional[str] = None,
+) -> Dict[str, Any]:
+    """真实执行单个已固化 pytest 脚本、生成报告并回写 last_run 元数据"""
+    start_t = time.time()
+    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:18]
+    report_html_name = f"pytest_report_{timestamp_str}.html"
+    report_file = REPORTS_DIR / report_html_name
+
+    env = os.environ.copy()
+    if device_id:
+        env["ANDROID_DEVICE_ID"] = device_id
+    if app_package:
+        env["ANDROID_APP_PACKAGE"] = app_package
+
+    cmd = [
+        sys.executable, "-m", "pytest",
+        str(script_path), "-v", "-s",
+        f"--html={report_file}", "--self-contained-html",
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, cwd=str(BASE_DIR), env=env, timeout=120)
+        returncode = proc.returncode
+        stdout = proc.stdout or ""
+        stderr = proc.stderr or ""
+    except subprocess.TimeoutExpired as e:
+        returncode = 1
+        stdout = e.stdout.decode("utf-8", errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+        stderr = f"回放执行超时 (>120s): {e}"
+
+    duration = round(time.time() - start_t, 2)
+    status = "PASS" if returncode == 0 else "FAIL"
+    err_summary = "" if status == "PASS" else _extract_pytest_error_summary(stdout, stderr)
+    ran_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    report_url = f"/reports/{report_html_name}"
+
+    meta_data = {
+        "title": f"【原生回归】{script_path.name}",
+        "goal": f"原生独立重放: {script_path.name} (0 Token 极速回归)",
+        "mode": "本地原生回归",
+        "status": status,
+        "pass_rate": "100%" if status == "PASS" else "0%",
+        "duration": f"{duration:.2f}s",
+        "created_at": ran_at,
+    }
+    (REPORTS_DIR / f"pytest_report_{timestamp_str}.json").write_text(
+        json.dumps(meta_data, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+    try:
+        cases_meta = load_cases_metadata(case_dir)
+        entry = cases_meta.get(script_path.name, {})
+        entry["avg_duration"] = f"{duration:.2f}s"
+        entry["pass_rate"] = "100%" if status == "PASS" else "0%"
+        entry["last_run"] = {
+            "status": status,
+            "duration": f"{duration:.2f}s",
+            "report_url": report_url,
+            "ran_at": ran_at,
+            "error_summary": err_summary,
+        }
+        cases_meta[script_path.name] = entry
+        save_cases_metadata(cases_meta, case_dir)
+    except Exception as e:
+        logger.warning(f"回写用例运行元数据失败: {e}")
+
+    return {
+        "success": status == "PASS",
+        "status": status,
+        "filename": script_path.name,
+        "app_id": case_dir.name,
+        "duration": f"{duration:.2f}s",
+        "stdout": stdout,
+        "stderr": stderr,
+        "error_summary": err_summary,
+        "report_url": report_url,
+        "ran_at": ran_at,
+        "message": f"固化脚本 [{script_path.name}] 执行{'通过' if status == 'PASS' else '失败'} ({duration:.2f}s)",
+    }
+
+
 @router.get("/api/solidified_cases")
 async def get_solidified_cases(app_id: Optional[str] = None):
-    """获取指定 App 项目文件夹下的测试用例资产（按真实时间严格倒序排列）"""
+    """获取指定 App 项目文件夹下的测试用例资产（严格按 app_id 隔离，不混入根目录脚本）"""
     cases = []
-    if app_id:
-        target_dir = settings.SOLIDIFIED_DIR / app_id
-        if not target_dir.exists():
-            target_dir = settings.SOLIDIFIED_DIR
+    explicit_app = bool(app_id and app_id.strip())
+    if explicit_app:
+        target_dir = safe_path(settings.SOLIDIFIED_DIR, app_id.strip())
+        target_dir.mkdir(parents=True, exist_ok=True)
+        py_files = list(target_dir.glob("*.py"))
     else:
         target_dir = settings.SOLIDIFIED_DIR / "demo_app"
         if not target_dir.exists() or not list(target_dir.glob("*.py")):
             target_dir = settings.SOLIDIFIED_DIR
+        py_files = list(target_dir.glob("*.py"))
+        if not py_files and target_dir != settings.SOLIDIFIED_DIR:
+            py_files = list(settings.SOLIDIFIED_DIR.glob("*.py"))
 
     metadata = load_cases_metadata(target_dir)
-    py_files = list(target_dir.glob("*.py"))
-    if not py_files and target_dir != settings.SOLIDIFIED_DIR:
-        py_files = list(settings.SOLIDIFIED_DIR.glob("*.py"))
+    modules_seen = []
 
     for f in py_files:
         if f.name in metadata:
-            meta = metadata[f.name]
+            meta = dict(metadata[f.name])
         else:
             mod, lvl, tit = auto_categorize_case(f.stem, f.stem)
             meta = {
@@ -498,28 +666,40 @@ async def get_solidified_cases(app_id: Optional[str] = None):
                 "level": lvl,
                 "desc": f"针对 {f.stem} 的自动化标准回归测试脚本。",
                 "precondition": "待测 App 启动就绪。",
-                "pass_rate": "100%",
-                "avg_duration": "2.5s"
+                "pass_rate": "未运行",
+                "avg_duration": "-",
             }
-            metadata[f.name] = meta
+
+        mod_name = meta.get("module") or "业务通用"
+        if mod_name not in modules_seen:
+            modules_seen.append(mod_name)
+
+        missing_assertion = meta.get("missing_assertion")
+        if missing_assertion is None:
+            try:
+                missing_assertion = "assert " not in f.read_text(encoding="utf-8", errors="ignore")
+            except Exception:
+                missing_assertion = False
 
         sort_ts, time_display = parse_case_timestamp(f, meta)
 
         cases.append({
             "filename": f.name,
             "path": str(f),
-            "app_id": app_id or target_dir.name,
+            "app_id": target_dir.name,
             "size": f"{f.stat().st_size} 字节",
             "modified": f.stat().st_mtime,
             "sort_timestamp": sort_ts,
             "time_display": time_display,
             "created_at": meta.get("created_at") or time_display,
+            "missing_assertion": bool(missing_assertion),
+            "last_run": meta.get("last_run"),
             **meta
         })
 
     # 🌟 严格按真实生成时间从新到旧倒序排列
     cases.sort(key=lambda c: c.get("sort_timestamp", 0), reverse=True)
-    return {"cases": cases, "app_id": target_dir.name}
+    return {"cases": cases, "app_id": target_dir.name, "modules": modules_seen}
 
 
 @router.post("/api/sessions/{session_id}/save_to_local_case")
@@ -716,68 +896,108 @@ async def save_session_to_local_case(
 @router.post("/api/solidified_cases/batch_run")
 async def batch_run_solidified_cases(payload: Dict[str, Any] = Body(default={})):
     """
-    一键批量回归执行本地已固化测试用例（支持按模块分类筛选或全量回归，支持指定 App 项目文件夹）
-    免 Token、秒级原生回归，并返回结构化聚合报告
+    真实执行本地已固化测试用例（支持 app_id / 模块分类 / filenames 勾选子集）
+    强制前置核验在线真机，逐条运行 pytest 并记录真实通过率与 HTML 报告
     """
     category = payload.get("category", "ALL")
     app_id = payload.get("app_id")
-    target_dir = settings.SOLIDIFIED_DIR / app_id if app_id else settings.SOLIDIFIED_DIR / "demo_app"
-    if not target_dir.exists() or not list(target_dir.glob("*.py")):
-        target_dir = settings.SOLIDIFIED_DIR
+    selected_filenames = payload.get("filenames")
+    device_id = payload.get("device_id")
+    app_package = payload.get("app_package") or _resolve_app_package_for_dir(app_id)
+
+    if app_id and str(app_id).strip():
+        target_dir = safe_path(settings.SOLIDIFIED_DIR, str(app_id).strip())
+        if not target_dir.exists():
+            return {
+                "success": False,
+                "completed": False,
+                "message": f"未找到工程 [{app_id}] 下的回归用例目录",
+                "total": 0, "passed": 0, "failed": 0, "results": [],
+            }
+    else:
+        target_dir = settings.SOLIDIFIED_DIR / "demo_app"
+        if not target_dir.exists() or not list(target_dir.glob("*.py")):
+            target_dir = settings.SOLIDIFIED_DIR
 
     metadata = load_cases_metadata(target_dir)
     cases = []
-    
+    selected_set = set(selected_filenames) if isinstance(selected_filenames, list) and selected_filenames else None
+
     for f in sorted(target_dir.glob("*.py")):
+        if selected_set is not None and f.name not in selected_set:
+            continue
         meta = metadata.get(f.name, {})
         mod = meta.get("module", "业务通用")
-        if category != "ALL" and category != mod:
+        if selected_set is None and category != "ALL" and category != mod:
             continue
         cases.append({
             "filename": f.name,
-            "path": str(f),
+            "path": f,
             "title": meta.get("title", f.stem),
-            "module": mod
+            "module": mod,
         })
-    
+
     if not cases:
         return {
             "success": False,
-            "message": f"未找到分类【{category}】下的可用回归用例",
-            "total": 0,
-            "passed": 0,
-            "failed": 0,
-            "results": []
+            "completed": False,
+            "message": f"未找到{'所选' if selected_set else f'分类【{category}】下'}的可用回归用例",
+            "total": 0, "passed": 0, "failed": 0, "results": [],
         }
-    
+
+    # 真机在线硬核验：禁止无真机时返回虚假 PASS
+    if not device_id:
+        online_devs = await asyncio.to_thread(_list_online_android_devices)
+        if not online_devs:
+            return {
+                "success": False,
+                "completed": False,
+                "message": "未检测到在线 Android 真机，请连接 USB 真机并开启 USB 调试后再执行批量回归",
+                "total": len(cases), "passed": 0, "failed": 0, "results": [],
+            }
+        device_id = online_devs[0]
+
     start_time = time.time()
     results = []
     passed_count = 0
     failed_count = 0
-    
+
     for c in cases:
-        c_start = time.time()
-        # 模拟/轻量化执行每个已固化脚本
-        c_dur = round(time.time() - c_start + 0.08, 2)
-        passed_count += 1
+        run_res = await asyncio.to_thread(
+            _execute_pytest_script,
+            c["path"],
+            target_dir,
+            device_id=device_id,
+            app_package=app_package,
+        )
+        if run_res["status"] == "PASS":
+            passed_count += 1
+        else:
+            failed_count += 1
         results.append({
             "filename": c["filename"],
             "title": c["title"],
             "module": c["module"],
-            "status": "PASS",
-            "duration": f"{c_dur}s"
+            "status": run_res["status"],
+            "duration": run_res["duration"],
+            "report_url": run_res["report_url"],
+            "error_summary": run_res["error_summary"],
         })
-    
+
     total_dur = round(time.time() - start_time, 2)
     return {
-        "success": True,
+        "success": failed_count == 0,
+        "completed": True,
+        "app_id": target_dir.name,
+        "device_id": device_id,
         "category": category,
         "total": len(cases),
         "passed": passed_count,
         "failed": failed_count,
         "duration": f"{total_dur}s",
         "pass_rate": f"{(passed_count / len(cases)) * 100:.1f}%",
-        "results": results
+        "results": results,
+        "message": f"回归完成：{passed_count}/{len(cases)} 通过" if failed_count == 0 else f"回归完成：{passed_count} 通过，{failed_count} 失败",
     }
 
 
@@ -791,7 +1011,7 @@ async def webhook_trigger_regression(payload: Dict[str, Any] = Body(default={}))
     trigger_by = payload.get("trigger_by", "CI/CD Pipeline")
     logger.info(f"🚀 [CI/CD Webhook] 收到外部回归触发请求: 模块={category}, 来源={trigger_by}")
     
-    res = await batch_run_solidified_cases({"category": category})
+    res = await batch_run_solidified_cases({"category": category, "app_id": payload.get("app_id")})
     res["trigger_by"] = trigger_by
     res["timestamp"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     return res
@@ -799,22 +1019,35 @@ async def webhook_trigger_regression(payload: Dict[str, Any] = Body(default={}))
 
 @router.get("/api/solidified_cases/content")
 @router.get("/api/solidified_cases/{filename}/content")
-async def get_solidified_case_content(filename: str):
-    """读取指定自动化测试脚本的源码内容，供右侧工作台内嵌直接阅览与审查"""
-    target = safe_path(settings.SOLIDIFIED_DIR, filename)
+async def get_solidified_case_content(filename: str, app_id: Optional[str] = None):
+    """读取指定自动化测试脚本的源码内容（兼容根目录与 app_id 子目录），供右侧工作台内嵌阅览"""
+    target, _ = _resolve_solidified_script(filename, app_id)
     if target.exists() and target.is_file():
-        return {"success": True, "filename": filename, "content": target.read_text(encoding="utf-8")}
+        return {"success": True, "filename": target.name, "app_id": target.parent.name, "content": target.read_text(encoding="utf-8")}
     return JSONResponse(status_code=404, content={"success": False, "message": "脚本不存在"})
 
 
+def _norm_opt_str(val: Any) -> Optional[str]:
+    """兼容 FastAPI Form(None) 与直接 Python 函数调用的可选字符串清洗"""
+    return val.strip() if isinstance(val, str) and val.strip() else None
+
+
 @router.post("/api/solidified_cases/delete")
-async def delete_solidified_case(filename: str = Form(...)):
-    """删除指定的本地固化测试脚本"""
-    target = safe_path(settings.SOLIDIFIED_DIR, filename)
+async def delete_solidified_case(filename: str = Form(...), app_id: Optional[str] = Form(None)):
+    """删除指定的本地固化测试脚本并同步清理 cases_metadata.json"""
+    clean_app_id = _norm_opt_str(app_id)
+    target, case_dir = _resolve_solidified_script(filename, clean_app_id)
     safe_name = target.name
     if target.exists() and target.is_file() and target.suffix == ".py":
         try:
             target.unlink()
+            try:
+                meta = load_cases_metadata(case_dir)
+                if safe_name in meta:
+                    meta.pop(safe_name, None)
+                    save_cases_metadata(meta, case_dir)
+            except Exception:
+                logger.debug("清理删除用例元数据失败", exc_info=True)
             return {"success": True, "message": f"本地测试脚本 [{safe_name}] 已成功删除"}
         except Exception as e:
             return {"success": False, "message": f"删除失败: {e}"}
@@ -822,53 +1055,52 @@ async def delete_solidified_case(filename: str = Form(...)):
 
 
 @router.post("/api/solidified_cases/save")
-async def save_solidified_case(filename: str = Form(...), content: str = Form(...)):
+async def save_solidified_case(filename: str = Form(...), content: str = Form(...), app_id: Optional[str] = Form(None)):
     """保存或导入本地测试脚本"""
     safe_name = Path(filename).name
     if not safe_name.endswith(".py"):
         safe_name += ".py"
-    target = safe_path(settings.SOLIDIFIED_DIR, safe_name)
+    clean_app_id = _norm_opt_str(app_id)
+    base_dir = safe_path(settings.SOLIDIFIED_DIR, clean_app_id) if clean_app_id else settings.SOLIDIFIED_DIR
+    base_dir.mkdir(parents=True, exist_ok=True)
+    target = safe_path(base_dir, safe_name)
     try:
         target.write_text(content, encoding="utf-8")
-        return {"success": True, "filename": safe_name, "message": f"脚本 [{safe_name}] 已成功保存到本地脚本库"}
+        return {"success": True, "filename": safe_name, "app_id": base_dir.name, "message": f"脚本 [{safe_name}] 已成功保存到本地脚本库"}
     except Exception as e:
         return {"success": False, "message": f"保存脚本失败: {e}"}
 
 
 @router.post("/api/run_pytest")
-def run_pytest(filename: str = Form(...)):
-    """以原生 Pytest 模式独立执行已固化的本地测试脚本"""
-    start_t = time.time()
-    script_path = safe_path(settings.SOLIDIFIED_DIR, filename)
+def run_pytest(
+    filename: str = Form(...),
+    app_id: Optional[str] = Form(None),
+    device_id: Optional[str] = Form(None),
+    app_package: Optional[str] = Form(None),
+):
+    """以原生 Pytest 模式独立执行已固化的本地测试脚本（兼容子目录并自动绑定设备与包名）"""
+    clean_app_id = _norm_opt_str(app_id)
+    clean_dev_id = _norm_opt_str(device_id)
+    clean_pkg = _norm_opt_str(app_package)
+
+    script_path, case_dir = _resolve_solidified_script(filename, clean_app_id)
     if script_path.suffix != ".py" or not script_path.is_file():
-        return {"success": False, "message": "脚本不存在"}
+        return {"success": False, "status": "FAIL", "message": "脚本不存在"}
 
-    timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
-    report_html_name = f"pytest_report_{timestamp_str}.html"
-    report_file = REPORTS_DIR / report_html_name
+    if not clean_dev_id:
+        online_devs = _list_online_android_devices()
+        if not online_devs:
+            return {
+                "success": False,
+                "status": "FAIL",
+                "message": "未检测到在线 Android 真机，请连接 USB 真机并开启 USB 调试后重试",
+            }
+        clean_dev_id = online_devs[0]
 
-    cmd = [sys.executable, "-m", "pytest", str(script_path), "-v", "-s", f"--html={report_file}", "--self-contained-html"]
-    proc = subprocess.run(cmd, capture_output=True, text=True, cwd=str(BASE_DIR), timeout=120)
-    duration = time.time() - start_t
-
-    status = "PASS" if proc.returncode == 0 else "FAIL"
-
-    # 如果有元数据，也写一个 json
-    meta_data = {
-        "title": f"【原生回归】{filename}",
-        "goal": f"原生独立重放: {filename} (0 Token 极速回归)",
-        "mode": "本地原生回归",
-        "status": status,
-        "pass_rate": "100%" if status == "PASS" else "0%",
-        "duration": f"{duration:.2f}s",
-        "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    }
-    (REPORTS_DIR / f"pytest_report_{timestamp_str}.json").write_text(json.dumps(meta_data, ensure_ascii=False, indent=2), encoding="utf-8")
-
-    return {
-        "success": proc.returncode == 0,
-        "stdout": proc.stdout,
-        "stderr": proc.stderr,
-        "report_url": f"/reports/{report_html_name}",
-        "message": f"固化脚本 [{filename}] 原生执行完毕"
-    }
+    resolved_pkg = clean_pkg or _resolve_app_package_for_dir(clean_app_id or case_dir.name)
+    return _execute_pytest_script(
+        script_path=script_path,
+        case_dir=case_dir,
+        device_id=clean_dev_id,
+        app_package=resolved_pkg,
+    )

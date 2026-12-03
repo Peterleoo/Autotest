@@ -392,26 +392,28 @@
         </div>
     </div>
 
-    <!-- ======================= 模式 B：本地用例视图 (ChatGPT 桌面端风格本地回归测试资产看板) ======================= -->
+    <!-- ======================= 模式 B：本地用例视图 (桌面端风格本地回归测试资产看板) ======================= -->
     <div id="workspaceLocalView" class="d-flex flex-column flex-grow-1 overflow-hidden d-none" style="flex: 1 1 0px; min-height: 0;">
         <div class="local-workspace-container">
             <!-- 顶部资产概览与操作栏 (固定吸顶区) -->
             <div class="local-workspace-header">
                 <div class="d-flex justify-content-between align-items-center pb-2 border-bottom" style="border-color: var(--border-subtle) !important;">
-                    <div>
+                    <div class="d-flex align-items-center gap-2 flex-wrap">
                         <div class="fw-semibold d-flex align-items-center gap-2" style="font-size: 15px; color: var(--text-main);">
                             <i class="bi bi-folder-check"></i>
-                            <span>本地自动化回归用例资产</span>
-                            <span class="mono-tag mono-tag-active" id="localCaseTotalCountBadge">16 用例</span>
+                            <span id="localWorkspaceTitle">本地回归</span>
+                            <span class="mono-tag mono-tag-active" id="localCaseTotalCountBadge">0 用例</span>
                         </div>
-                        <div style="font-size: 11.5px; margin-top: 3px; color: var(--text-sub);">
-                            沉淀自高频业务链路，具备确定性执行逻辑；可直接免机/真机回归，亦可一键交由 AI 深度接续探索。
-                        </div>
+                        <span class="local-device-pill" id="localTargetDevicePill">检测设备中...</span>
                     </div>
                     <div class="d-flex align-items-center gap-2">
+                        <label class="d-inline-flex align-items-center gap-1.5 small text-muted" style="font-size: 11.5px; cursor: pointer; user-select: none;">
+                            <input type="checkbox" class="form-check-input m-0" id="localSelectAllCheckbox" onchange="toggleSelectAllLocalCases(this.checked)">
+                            <span>全选</span>
+                        </label>
                         <button class="btn btn-sm btn-primary py-1 px-2.5 d-flex align-items-center gap-1.5" id="btnBatchRunLocal" onclick="runBatchLocalRegression()" style="font-size: 11.5px; border-radius: 6px;">
                             <i class="bi bi-play-circle-fill"></i>
-                            <span>一键批量回归全部</span>
+                            <span>批量回归</span>
                         </button>
                         <button class="icon-btn" onclick="loadSolidifiedCasesWorkspace()" title="刷新用例列表">
                             <i class="bi bi-arrow-clockwise"></i>
@@ -423,11 +425,6 @@
                 <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
                     <div class="local-filter-group-capsule" id="localCategoryTabs">
                         <span class="local-filter-pill active" onclick="filterLocalCases('ALL', this)">全部</span>
-                        <span class="local-filter-pill" onclick="filterLocalCases('房源搜索', this)">房源搜索</span>
-                        <span class="local-filter-pill" onclick="filterLocalCases('业务表单', this)">业务表单</span>
-                        <span class="local-filter-pill" onclick="filterLocalCases('核心导航', this)">核心导航</span>
-                        <span class="local-filter-pill" onclick="filterLocalCases('系统设置', this)">系统设置</span>
-                        <span class="local-filter-pill" onclick="filterLocalCases('业务通用', this)">业务通用</span>
                     </div>
 
                     <div style="width: 230px; position: relative;">
@@ -435,6 +432,9 @@
                         <i class="bi bi-search position-absolute text-muted" style="left: 9px; top: 7px; font-size: 11px;"></i>
                     </div>
                 </div>
+
+                <!-- 原地执行状态与聚合结果横幅 -->
+                <div id="localRegressionResultBar" class="local-run-banner d-none"></div>
             </div>
 
             <!-- 结构化用例列表独立滚动区 (永不撑高父级) -->
