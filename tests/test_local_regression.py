@@ -172,3 +172,116 @@ def test_app_projects_distinguishes_duplicate_names_and_sorts(solid_workspace, m
     assert projs[0]["id"] == "app_a"
     assert "4.9.13" in projs[0]["display_label"]
     assert projs[1]["display_label"] != projs[0]["display_label"]
+
+
+def test_native_adb_driver_explicit_device_id_still_wakes_device(monkeypatch):
+    import core.native_adb_driver as nad
+    from core import device_knowledge_manager as dkm_mod
+
+    monkeypatch.setattr(
+        nad.subprocess,
+        "run",
+        lambda *a, **kw: SimpleNamespace(returncode=0, stdout="List of devices attached\nexplicit_dev_01\tdevice\n", stderr=""),
+    )
+    called = {"probe": None, "awake": False}
+    monkeypatch.setattr(dkm_mod.device_knowledge_mgr, "probe_input_permission", lambda dev: (called.update({"probe": dev}) or True, None))
+    monkeypatch.setattr(nad.NativeADBDriver, "ensure_device_awake", lambda self: called.__setitem__("awake", True))
+
+    drv = nad.NativeADBDriver(device_id="explicit_dev_01")
+    assert drv.device_id == "explicit_dev_01"
+    assert called["probe"] == "explicit_dev_01"
+    assert called["awake"] is True
+
+
+def test_resolve_app_package_from_metadata_and_session(solid_workspace, tmp_path, monkeypatch):
+    sessions_dir = tmp_path / "sessions"
+    sessions_dir.mkdir()
+    monkeypatch.setattr(cases_router, "SESSIONS_STORE_DIR", sessions_dir)
+
+    case_dir = solid_workspace / "custom_proj"
+    case_dir.mkdir()
+    (case_dir / "test_by_meta.py").write_text("assert True\n", encoding="utf-8")
+    (case_dir / "test_by_sess.py").write_text("assert True\n", encoding="utf-8")
+    (sessions_dir / "sess_demo_1.json").write_text(
+        json.dumps({"app_package": "com.from.session"}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    cases_router.save_cases_metadata(
+        {
+            "test_by_meta.py": {"app_package": "com.from.meta"},
+            "test_by_sess.py": {"session_id": "sess_demo_1"},
+        },
+        case_dir,
+    )
+
+    assert cases_router._resolve_app_package_for_dir("custom_proj", case_dir=case_dir, filename="test_by_meta.py") == "com.from.meta"
+    assert cases_router._resolve_app_package_for_dir("custom_proj", case_dir=case_dir, filename="test_by_sess.py") == "com.from.session"
+
+
+def test_replay_deliverable_reuses_execute_pytest_and_returns_compat_fields(solid_workspace, tmp_path, monkeypatch):
+    sessions_dir = tmp_path / "sessions"
+    sessions_dir.mkdir()
+    monkeypatch.setattr(cases_router, "SESSIONS_STORE_DIR", sessions_dir)
+    monkeypatch.setattr(cases_router, "resolve_target_device_id", lambda preferred=None: "dev_replay_01")
+
+    app_sub = solid_workspace / "replay_app"
+    app_sub.mkdir()
+    (app_sub / "test_replay_target.py").write_text("def test_r():\n    assert True\n", encoding="utf-8")
+    cases_router.save_cases_metadata(
+        {"test_replay_target.py": {"app_package": "com.replay.target"}},
+        app_sub,
+    )
+
+    captured = {}
+
+    def fake_run(cmd, capture_output=True, text=True, cwd=None, env=None, timeout=120):
+        captured["cmd"] = cmd
+        captured["env"] = env
+        return SimpleNamespace(returncode=0, stdout="1 passed in 0.50s", stderr="")
+
+    monkeypatch.setattr(cases_router.subprocess, "run", fake_run)
+    resp = cases_router.replay_deliverable({"safeRef": "test_replay_target.py", "device_id": "auto"})
+    body = json.loads(resp.body.decode("utf-8"))
+
+    assert body["success"] is True
+    assert body["passed"] is True
+    assert body["returncode"] == 0
+    assert body["device_id"] == "dev_replay_01"
+    assert body["app_package"] == "com.replay.target"
+    assert body["app_id"] == "replay_app"
+    assert body["report_url"].startswith("/reports/pytest_report_")
+    assert captured["env"]["ANDROID_DEVICE_ID"] == "dev_replay_01"
+    assert captured["env"]["ANDROID_APP_PACKAGE"] == "com.replay.target"
+
+
+def test_save_session_to_local_case_persists_app_package(solid_workspace, tmp_path, monkeypatch):
+    sessions_dir = tmp_path / "sessions"
+    sessions_dir.mkdir()
+    monkeypatch.setattr(cases_router, "SESSIONS_STORE_DIR", sessions_dir)
+
+    sess_id = "sess_persist_pkg"
+    session_obj = {
+        "session_id": sess_id,
+        "app_id": "xianghe_app_pkg",
+        "app_package": "com.apicloud.persist",
+        "app_label": "象盒找房",
+        "goal": "首页搜索房源详情",
+        "title": "搜索详情",
+        "plan_steps": [{"title": "搜索", "desc": "输入关键词"}],
+        "timeline_blocks": [
+            {
+                "type": "step_execution",
+                "actions": [{"type": "tap", "target": "搜索", "param": "tap(100, 200)"}],
+            }
+        ],
+        "final_anchor_texts": ["总价"],
+    }
+    monkeypatch.setattr(cases_router.task_mgr, "sessions", {sess_id: session_obj})
+    monkeypatch.setattr(cases_router.task_mgr, "_save_session", lambda sid: None)
+
+    res = asyncio.run(cases_router.save_session_to_local_case(sess_id))
+    assert res["success"] is True
+    fn = res["filename"]
+    meta = cases_router.load_cases_metadata(solid_workspace / "xianghe_app_pkg")
+    assert meta[fn]["app_package"] == "com.apicloud.persist"
+    assert meta[fn]["app_id"] == "xianghe_app_pkg"

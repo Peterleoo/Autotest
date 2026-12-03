@@ -22,12 +22,20 @@ function resolvePmDecision(decisionType) {
     }
 }
 
-// 🌟 0 Token 毫秒级原生用例回放 (直接调起 Pytest 执行固化脚本)
-async function replaySolidifiedCase(safeRef, btnEl) {
+// 🌟 0 Token 毫秒级原生用例回放 (统一走 _execute_pytest_script 真机执行并返回报告与日志)
+async function replaySolidifiedCase(safeRef, btnEl, opts = {}) {
     if (!safeRef) {
-        alert('缺少测试脚本路径');
+        if (typeof showToast === 'function') showToast('缺少测试脚本路径', 'warning');
         return;
     }
+    if (typeof ensurePipScreenOpen === 'function') ensurePipScreenOpen();
+
+    const localCtx = (typeof getLocalTargetContext === 'function') ? getLocalTargetContext() : {};
+    const pipDevId = (typeof getPipTargetDeviceId === 'function') ? getPipTargetDeviceId() : null;
+    const deviceId = opts.deviceId || localCtx.deviceId || pipDevId || 'auto';
+    const appId = opts.appId || (typeof activeAppProjectId !== 'undefined' ? activeAppProjectId : '') || undefined;
+    const appPackage = opts.appPackage || localCtx.appPackage || undefined;
+
     const origHtml = btnEl ? btnEl.innerHTML : '';
     if (btnEl) {
         btnEl.disabled = true;
@@ -38,7 +46,12 @@ async function replaySolidifiedCase(safeRef, btnEl) {
         const res = await fetch('/api/deliverables/replay', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({ safeRef: safeRef, device_id: (typeof getPipTargetDeviceId === 'function' ? getPipTargetDeviceId() : null) || 'auto' })
+            body: JSON.stringify({
+                safeRef: safeRef,
+                app_id: appId,
+                app_package: appPackage,
+                device_id: deviceId
+            })
         });
         const data = await res.json();
         if (btnEl) {
@@ -47,17 +60,47 @@ async function replaySolidifiedCase(safeRef, btnEl) {
         }
 
         const durText = (data.duration !== undefined && data.duration !== null) ? `${data.duration}s` : '0s';
-        if (data.success && data.passed) {
-            alert(`🎉 [0 Token 秒级回测成功！]\n耗时: ${durText}\n状态: PASS\n全链路断言 100% 达标通过！`);
+        const isPass = !!(data.success && data.passed);
+        if (isPass) {
+            if (typeof showToast === 'function') {
+                showToast(`回放通过 (${durText}) · ${safeRef}`, 'success');
+            }
+            if (typeof openViewerTab === 'function' && data.output) {
+                openViewerTab({
+                    id: `pytest_log_${safeRef.replace(/[^a-zA-Z0-9_]/g, '_')}`,
+                    title: `回放日志 · ${safeRef}`,
+                    type: 'log',
+                    content: data.output,
+                    filename: `${safeRef}.log`
+                });
+            }
         } else {
-            const failReason = data.error || data.summary || (data.output ? data.output.slice(0, 300) : "用例执行受阻或断言未达成");
-            alert(`⚠️ [回测未通过 / 异常诊断]\n耗时: ${durText}\n状态: FAIL\n诊断原因: ${failReason}`);
+            const failReason = data.error || data.summary || '用例执行受阻或断言未达成';
+            if (typeof showToast === 'function') {
+                showToast(`回放失败 (${durText}): ${failReason}`, 'danger');
+            }
+            if (typeof openViewerTab === 'function') {
+                openViewerTab({
+                    id: `pytest_log_${safeRef.replace(/[^a-zA-Z0-9_]/g, '_')}`,
+                    title: `回放日志 · ${safeRef}`,
+                    type: 'log',
+                    content: data.output || failReason,
+                    filename: `${safeRef}.log`
+                });
+            }
+        }
+
+        if (typeof currentWorkspaceMode !== 'undefined' && currentWorkspaceMode === 'local'
+            && typeof loadSolidifiedCasesWorkspace === 'function') {
+            await loadSolidifiedCasesWorkspace(typeof activeAppProjectId !== 'undefined' ? activeAppProjectId : undefined);
         }
     } catch (e) {
         if (btnEl) {
             btnEl.disabled = false;
             btnEl.innerHTML = origHtml;
         }
-        alert('回放触发异常: ' + e);
+        if (typeof showToast === 'function') {
+            showToast('回放触发异常: ' + (e.message || e), 'danger');
+        }
     }
 }

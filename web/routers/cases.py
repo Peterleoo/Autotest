@@ -43,29 +43,26 @@ async def get_deliverables_list():
 
 @router.post("/api/deliverables/replay")
 def replay_deliverable(payload: Dict[str, Any] = Body(...)):
-    """⚡ 0 Token 毫秒级原生用例回放：多级智能寻址并直接通过 Pytest 执行固化脚本"""
-    safe_ref = payload.get("safeRef") or payload.get("script_path", "")
-    device_id = resolve_target_device_id(payload.get("device_id"))
+    """⚡ 0 Token 毫秒级原生用例回放：统一复用 _execute_pytest_script 并自动绑定在线真机与目标包名"""
+    safe_ref = payload.get("safeRef") or payload.get("script_path") or payload.get("filename") or ""
+    app_id = _norm_opt_str(payload.get("app_id"))
     if not safe_ref:
         return JSONResponse({"success": False, "passed": False, "duration": 0, "error": "缺少测试脚本路径 (safeRef 为空)"})
 
-    # 多级鲁棒寻址
-    file_path = None
+    file_path: Optional[Path] = None
     ref_name = Path(safe_ref).name
-    candidates = [
-        safe_path(BASE_DIR, safe_ref),
-        safe_path(BASE_DIR / "tests" / "solidified", safe_ref),
-        safe_path(BASE_DIR / "tests" / "solidified", ref_name)
-    ]
-    for c in candidates:
-        if c.exists() and c.is_file():
-            file_path = c
-            break
-
-    if not file_path:
-        solid_dir = BASE_DIR / "tests" / "solidified"
-        if solid_dir.exists():
-            matched = list(solid_dir.rglob(ref_name))
+    cand_script, _ = _resolve_solidified_script(safe_ref, app_id)
+    if cand_script.exists() and cand_script.is_file():
+        file_path = cand_script
+    else:
+        try:
+            base_cand = safe_path(BASE_DIR, safe_ref)
+            if base_cand.exists() and base_cand.is_file():
+                file_path = base_cand
+        except Exception:
+            logger.debug("根目录寻址跳过 @ replay_deliverable", exc_info=True)
+        if not file_path and settings.SOLIDIFIED_DIR.exists():
+            matched = list(settings.SOLIDIFIED_DIR.rglob(ref_name))
             if matched and matched[0].is_file():
                 file_path = matched[0]
 
@@ -77,83 +74,57 @@ def replay_deliverable(payload: Dict[str, Any] = Body(...)):
             "error": f"测试脚本未找到: 在用例库中未检索到【{ref_name}】"
         })
 
-    # 尝试确保真机前台目标应用就绪
-    try:
-        from core.native_adb_driver import NativeADBDriver
-        adb = NativeADBDriver(device_id=device_id)
-        current_app = adb.get_current_app()
-        if "launcher" in current_app.lower() or not current_app:
-            default_pkg = payload.get("app_package") or getattr(settings, "ANDROID_APP_PACKAGE", "")
-            if default_pkg:
-                adb.execute_shell(f"monkey -p {default_pkg} -c android.intent.category.LAUNCHER 1")
-                time.sleep(1.2)
-    except Exception as e:
-        logger.warning(f"回放前置检查调起应用异常 (非致命): {e}")
-
-    cmd = [sys.executable, "-m", "pytest", str(file_path), "-v", "-s", "--color=no"]
-    start_t = time.time()
-    try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=90, cwd=str(BASE_DIR))
-        duration = round(time.time() - start_t, 2)
-        passed = (res.returncode == 0)
-        raw_output = res.stdout or res.stderr or ""
-        
-        # 提炼关键错误摘要 (优先提炼最底层 AssertionError/异常明细)
-        error_summary = ""
-        if not passed:
-            for line in raw_output.splitlines():
-                line_str = line.strip()
-                if "AssertionError:" in line_str:
-                    parts = line_str.split("AssertionError:", 1)
-                    if len(parts) > 1 and parts[1].strip():
-                        error_summary = parts[1].strip()
-                    else:
-                        error_summary = line_str
-                    break
-            
-            if not error_summary:
-                for line in raw_output.splitlines():
-                    line_str = line.strip()
-                    if (line_str.startswith("E   ") or line_str.startswith("E ")) and ("Error" in line_str or "Exception" in line_str):
-                        error_summary = line_str.lstrip("E ").strip()
-                        break
-
-            if not error_summary:
-                for line in raw_output.splitlines():
-                    line_str = line.strip()
-                    if any(k in line_str for k in ["FAILED", "Error:"]) and len(line_str) < 150:
-                        error_summary = line_str
-                        break
-
-            if not error_summary:
-                error_summary = "用例断言未通过，界面未出现预期元素或转场超时"
-        return JSONResponse({
-            "success": True,
-            "passed": passed,
-            "duration": duration,
-            "error": error_summary if not passed else "",
-            "summary": error_summary,
-            "output": raw_output[:3000],
-            "returncode": res.returncode
-        })
-    except subprocess.TimeoutExpired:
-        duration = round(time.time() - start_t, 2)
+    case_dir = file_path.parent
+    device_id = resolve_target_device_id(payload.get("device_id"))
+    if not device_id:
+        online_devs = _list_online_android_devices()
+        device_id = online_devs[0] if online_devs else None
+    if not device_id:
         return JSONResponse({
             "success": False,
             "passed": False,
-            "duration": duration,
-            "error": "执行超时：用例在 90 秒内未完成执行",
-            "summary": "执行超时 (90s)"
+            "duration": 0,
+            "error": "未检测到在线 Android 真机，请连接 USB 真机并开启 USB 调试后重试",
+            "summary": "未检测到在线真机",
         })
-    except Exception as e:
-        duration = round(time.time() - start_t, 2)
-        return JSONResponse({
-            "success": False,
-            "passed": False,
-            "duration": duration,
-            "error": f"用例执行抛出异常: {str(e)}",
-            "summary": str(e)
-        })
+
+    resolved_pkg = _norm_opt_str(payload.get("app_package")) or _resolve_app_package_for_dir(
+        app_id or case_dir.name,
+        case_dir=case_dir,
+        filename=file_path.name,
+    )
+    run_res = _execute_pytest_script(
+        script_path=file_path,
+        case_dir=case_dir,
+        device_id=device_id,
+        app_package=resolved_pkg,
+    )
+
+    dur_raw = str(run_res.get("duration") or "0").rstrip("s")
+    try:
+        dur_sec = float(dur_raw)
+    except ValueError:
+        dur_sec = 0.0
+
+    passed = (run_res.get("status") == "PASS")
+    err_summary = run_res.get("error_summary") or ""
+    raw_output = run_res.get("stdout") or ""
+    if run_res.get("stderr"):
+        raw_output = f"{raw_output}\n{run_res['stderr']}".strip()
+
+    return JSONResponse({
+        "success": True,
+        "passed": passed,
+        "duration": dur_sec,
+        "error": err_summary if not passed else "",
+        "summary": err_summary or run_res.get("message") or "",
+        "output": raw_output[:3000],
+        "returncode": 0 if passed else 1,
+        "report_url": run_res.get("report_url") or "",
+        "app_id": run_res.get("app_id") or case_dir.name,
+        "device_id": device_id,
+        "app_package": resolved_pkg,
+    })
 
 
 # ================= 需求文档驱动用例智能生成与自由编排套件 (Suite Builder) API =================
@@ -503,20 +474,51 @@ def _resolve_solidified_script(filename: str, app_id: Optional[str] = None) -> T
     return root_candidate, root_candidate.parent
 
 
-def _resolve_app_package_for_dir(app_id: Optional[str]) -> str:
-    """提取 app_id 对应的 Android 包名，用于 pytest 子进程驱动精确拉起待测应用"""
-    if not app_id:
-        return ""
-    if app_id in KNOWN_APP_META:
-        return str(KNOWN_APP_META[app_id].get("package") or "")
-    apk_candidate = settings.APPS_DIR / f"{app_id}.apk"
-    if apk_candidate.exists():
+def _resolve_app_package_for_dir(
+    app_id: Optional[str],
+    case_dir: Optional[Path] = None,
+    filename: Optional[str] = None,
+) -> str:
+    """提取 app_id/用例对应的 Android 包名，用于 pytest 子进程驱动精确拉起待测应用"""
+    meta_entry: Dict[str, Any] = {}
+    if case_dir and filename:
         try:
-            info = app_mgr.get_apk_info(apk_candidate)
-            return str(info.get("package") or "")
+            meta_entry = load_cases_metadata(case_dir).get(filename, {}) or {}
+            pkg_in_meta = str(meta_entry.get("app_package") or "").strip()
+            if pkg_in_meta:
+                return pkg_in_meta
         except Exception:
-            logger.debug("解析 APK 信息跳过 @ _resolve_app_package_for_dir", exc_info=True)
-    return ""
+            logger.debug("读取用例元数据 app_package 跳过 @ _resolve_app_package_for_dir", exc_info=True)
+
+    if app_id:
+        if app_id in KNOWN_APP_META:
+            pkg = str(KNOWN_APP_META[app_id].get("package") or "")
+            if pkg:
+                return pkg
+        apk_candidate = settings.APPS_DIR / f"{app_id}.apk"
+        if apk_candidate.exists():
+            try:
+                info = app_mgr.get_apk_info(apk_candidate)
+                pkg = str(info.get("package") or "")
+                if pkg:
+                    return pkg
+            except Exception:
+                logger.debug("解析 APK 信息跳过 @ _resolve_app_package_for_dir", exc_info=True)
+
+    sess_id = str(meta_entry.get("session_id") or "").strip()
+    if sess_id:
+        sess_file = SESSIONS_STORE_DIR / f"{sess_id}.json"
+        if sess_file.exists():
+            try:
+                with open(sess_file, "r", encoding="utf-8") as f:
+                    sess_data = json.load(f)
+                pkg = str(sess_data.get("app_package") or "").strip()
+                if pkg:
+                    return pkg
+            except Exception:
+                logger.debug("读取会话 app_package 跳过 @ _resolve_app_package_for_dir", exc_info=True)
+
+    return str(getattr(settings, "ANDROID_APP_PACKAGE", "") or "")
 
 
 def _list_online_android_devices() -> List[str]:
@@ -853,6 +855,8 @@ async def save_session_to_local_case(
         "pass_rate": "100%",
         "avg_duration": session.get("duration", "2.8s"),
         "session_id": session_id,
+        "app_id": app_id,
+        "app_package": session.get("app_package") or "",
         "created_at": now_str,
         "timestamp": now_dt.timestamp(),
         "missing_assertion": missing_assertion
@@ -963,12 +967,17 @@ async def batch_run_solidified_cases(payload: Dict[str, Any] = Body(default={}))
     failed_count = 0
 
     for c in cases:
+        case_pkg = app_package or _resolve_app_package_for_dir(
+            app_id or target_dir.name,
+            case_dir=target_dir,
+            filename=c["filename"],
+        )
         run_res = await asyncio.to_thread(
             _execute_pytest_script,
             c["path"],
             target_dir,
             device_id=device_id,
-            app_package=app_package,
+            app_package=case_pkg,
         )
         if run_res["status"] == "PASS":
             passed_count += 1
@@ -1097,7 +1106,11 @@ def run_pytest(
             }
         clean_dev_id = online_devs[0]
 
-    resolved_pkg = clean_pkg or _resolve_app_package_for_dir(clean_app_id or case_dir.name)
+    resolved_pkg = clean_pkg or _resolve_app_package_for_dir(
+        clean_app_id or case_dir.name,
+        case_dir=script_path.parent,
+        filename=script_path.name,
+    )
     return _execute_pytest_script(
         script_path=script_path,
         case_dir=case_dir,

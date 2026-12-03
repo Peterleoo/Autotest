@@ -87,27 +87,31 @@ class NativeADBDriver:
                     abnormal_devices[dev_id] = status
 
         if self.device_id:
+            reconnected = False
             if self.device_id in online_devices:
-                return
-            status = abnormal_devices.get(self.device_id)
-            if status == "offline":
-                try:
-                    logger.warning(f"设备 [{self.device_id}] 处于 offline 状态，尝试执行 adb reconnect...")
-                    subprocess.run([self.adb_bin, "reconnect", "offline"], capture_output=True, timeout=5)
-                    time.sleep(1)
-                    res = subprocess.run([self.adb_bin, "devices"], capture_output=True, text=True, timeout=5)
-                    for l in res.stdout.strip().split("\n")[1:]:
-                        p = l.split()
-                        if len(p) >= 2 and p[0] == self.device_id and p[1] == "device":
-                            logger.info(f"设备 [{self.device_id}] 自动重连成功！")
-                            return
-                except Exception:
-                    logger.debug("忽略异常 @ _detect_device", exc_info=True)
-                raise ConnectionError(f"目标真机 [{self.device_id}] 处于离线状态 (offline)。请重新插拔 USB 数据线或重启手机开发者选项中的【USB 调试】。")
-            elif status == "unauthorized":
-                raise ConnectionError(f"目标真机 [{self.device_id}] 未获得 USB 调试授权 (unauthorized)。请点亮手机屏幕并在弹出授权提示框中勾选【始终允许这台电脑调试】。")
+                reconnected = True
             else:
-                raise ConnectionError(f"目标真机 [{self.device_id}] 未连接或无法识别 (当前状态: {status or '未找到'})。请检查 USB 连接。")
+                status = abnormal_devices.get(self.device_id)
+                if status == "offline":
+                    try:
+                        logger.warning(f"设备 [{self.device_id}] 处于 offline 状态，尝试执行 adb reconnect...")
+                        subprocess.run([self.adb_bin, "reconnect", "offline"], capture_output=True, timeout=5)
+                        time.sleep(1)
+                        res = subprocess.run([self.adb_bin, "devices"], capture_output=True, text=True, timeout=5)
+                        for l in res.stdout.strip().split("\n")[1:]:
+                            p = l.split()
+                            if len(p) >= 2 and p[0] == self.device_id and p[1] == "device":
+                                logger.info(f"设备 [{self.device_id}] 自动重连成功！")
+                                reconnected = True
+                                break
+                    except Exception:
+                        logger.debug("忽略异常 @ _detect_device", exc_info=True)
+                    if not reconnected:
+                        raise ConnectionError(f"目标真机 [{self.device_id}] 处于离线状态 (offline)。请重新插拔 USB 数据线或重启手机开发者选项中的【USB 调试】。")
+                elif status == "unauthorized":
+                    raise ConnectionError(f"目标真机 [{self.device_id}] 未获得 USB 调试授权 (unauthorized)。请点亮手机屏幕并在弹出授权提示框中勾选【始终允许这台电脑调试】。")
+                else:
+                    raise ConnectionError(f"目标真机 [{self.device_id}] 未连接或无法识别 (当前状态: {status or '未找到'})。请检查 USB 连接。")
         else:
             if online_devices:
                 self.device_id = online_devices[0]

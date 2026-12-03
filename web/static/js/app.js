@@ -4646,7 +4646,9 @@
                 const verdictBadgeText = isPass ? "全链路达成" : (isBlocked ? "业务受阻 / 待补前置" : "未达成");
                 const verdictBadgeColor = isPass ? "var(--status-green)" : (isBlocked ? "#f59e0b" : "#ef4444");
                 const isSolidified = !!sessionData.is_solidified || !!blk.is_solidified;
-                const solidFile = blk.solidified_filename || sessionData.solidified_filename || `test_${sid}.py`;
+                const solidFile = sessionData.solidified_filename || blk.solidified_filename || "";
+                const solidAppId = sessionData.solidified_app_id || sessionData.app_id || "";
+                const solidAppPkg = sessionData.app_package || "";
                 const isModelErr = (sessionData.error_type === "LLM_CONNECTION_ERROR") || 
                                    /模型决策异常|Google 授权端点|备用网关|502 Bad Gateway|550 EdgeOne|WinError 10054|ConnectionReset|ConnectTimeout|大模型决策调用异常/i.test(sessionData.error_message || blk.error_message || "");
                 let modelErrorBannerHtml = "";
@@ -4728,7 +4730,7 @@
                 const artifacts = blk.artifacts || [
                     { name: "6 大测试维度全景交付物报告", file: `test_report_${sid.slice(-6)}.md`, type: "report" },
                     { name: "端侧底层执行与诊断日志流", file: `execution_${sid.slice(-6)}.log`, type: "log" },
-                    { name: "零 Token 本地自动化回归脚本", file: solidFile, type: "code" },
+                    { name: "零 Token 本地自动化回归脚本", file: solidFile || `test_${sid}.py`, type: "code" },
                     { name: "高保真端侧全链路截图证据链", file: "data/reports/screenshots/", type: "evidence" }
                 ];
 
@@ -4737,7 +4739,9 @@
                     const isReport = art.type === "report" || (art.name && art.name.includes("报告"));
                     const isLog = art.type === "log" || (art.name && art.name.includes("日志"));
                     const isCode = art.type === "code" || (art.filename && art.filename.endsWith(".py")) || (art.file && art.file.endsWith(".py"));
-                    const fName = art.filename || art.file || (isCode ? solidFile : (isLog ? `execution_${sid.slice(-6)}.log` : `test_report_${sid.slice(-6)}.md`));
+                    const fName = isCode
+                        ? (solidFile || art.filename || art.file || `test_${sid}.py`)
+                        : (art.filename || art.file || (isLog ? `execution_${sid.slice(-6)}.log` : `test_report_${sid.slice(-6)}.md`));
                     
                     let clickAction = "";
                     if (isReport) {
@@ -4745,7 +4749,9 @@
                     } else if (isLog) {
                         clickAction = `onclick="openLogViewer('${sid}')"`;
                     } else if (isCode) {
-                        clickAction = `onclick="openEmbeddedCode('${escapeHtml(fName)}', '本地用例')"`;
+                        const safeCodeFn = escapeHtml(fName).replace(/'/g, "\\'");
+                        const safeCodeApp = escapeHtml(solidAppId).replace(/'/g, "\\'");
+                        clickAction = `onclick="openEmbeddedCode('${safeCodeFn}', '本地用例', '${safeCodeApp}')"`;
                     } else {
                         clickAction = `onclick="alert('证据目录已归档至 data/reports/screenshots/')"`;
                     }
@@ -4855,10 +4861,17 @@
                                         <span>验收通过</span>
                                     </button>
                                 ` : `
-                                    <button class="btn-linear-ghost" onclick="replaySolidifiedCase('${escapeHtml(solidFile)}')" title="脱机秒级重放该用例">
-                                        <i class="bi bi-play-fill text-success"></i>
-                                        <span>秒级回测</span>
-                                    </button>
+                                    ${(isSolidified && solidFile) ? `
+                                        <button class="btn-linear-ghost" onclick="replaySolidifiedCase('${escapeHtml(solidFile).replace(/'/g, "\\'")}', this, { appId: '${escapeHtml(solidAppId).replace(/'/g, "\\'")}', appPackage: '${escapeHtml(solidAppPkg).replace(/'/g, "\\'")}' })" title="脱机秒级重放该用例">
+                                            <i class="bi bi-play-fill text-success"></i>
+                                            <span>秒级回测</span>
+                                        </button>
+                                    ` : `
+                                        <button class="btn-linear-ghost" onclick="saveSessionToLocalCase('${sid}')" title="先固化为本地用例后再执行零 Token 真机回放">
+                                            <i class="bi bi-play-fill text-muted"></i>
+                                            <span>固化后回测</span>
+                                        </button>
+                                    `}
                                     <button class="btn-linear-ghost" onclick="copyMarkdownReport('${sid}')" title="复制完整 Markdown 报告至剪贴板">
                                         <i class="bi bi-clipboard"></i>
                                         <span>复制</span>
@@ -7853,11 +7866,6 @@ function renderChatStream(sessionData) {
                     `;
                 }
             } catch (e) {}
-        }
-
-        function replaySolidifiedCase(filename) {
-            fillPrompt(`执行本地固化自动化回归脚本：${filename}`);
-            submitNewTask();
         }
 
         // ================= 12. 智能推荐用例 =================
