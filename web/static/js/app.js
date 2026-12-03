@@ -2252,6 +2252,9 @@
             _isPageVisible = (document.visibilityState === "visible");
             if (_isPageVisible) {
                 pollDevicesOnce(false);
+                if (activeSessionId) {
+                    pollCurrentSession(true);
+                }
             }
         });
 
@@ -2975,13 +2978,17 @@
             // 🛡️ 智能轮询控制：处于 RUNNING、PLANNING 或 QUEUED 等活动状态时持续轮询，实时流转推演与步骤
             const isLive = currentActiveSessionData && ["RUNNING", "PLANNING", "QUEUED"].includes(currentActiveSessionData.status);
             if (isLive) {
-                sessionPollTimer = setInterval(pollCurrentSession, 1200);
+                sessionPollTimer = setInterval(() => pollCurrentSession(false), 1200);
             }
         }
 
         // ================= 6. 轮询并渲染主对话流 (无头像、无名称) =================
-        async function pollCurrentSession() {
+        let _isPollingCurrentSession = false;
+        async function pollCurrentSession(force = true) {
             if (!activeSessionId) return;
+            if (!force && document.hidden) return;
+            if (_isPollingCurrentSession) return;
+            _isPollingCurrentSession = true;
 
             try {
                 const offsetParam = encodeURIComponent(JSON.stringify(deviceOffsets));
@@ -3052,7 +3059,9 @@
                     }
                     renderSessionList();
                 }
-            } catch (e) {}
+            } catch (e) {} finally {
+                _isPollingCurrentSession = false;
+            }
         }
 
         // 全局交互状态持久化记忆（避免轮询重绘 DOM 时折叠状态丢失）
@@ -3280,7 +3289,7 @@
                 if (data.success) {
                     liveRunningSessions.add(currentReworkSessionId);
                     if (!sessionPollTimer) {
-                        sessionPollTimer = setInterval(pollCurrentSession, 1200);
+                        sessionPollTimer = setInterval(() => pollCurrentSession(false), 1200);
                     }
                     await pollCurrentSession();
                     loadSessions();
@@ -3371,7 +3380,7 @@
                     if (currentActiveSessionData) currentActiveSessionData.hitl_decision = null;
                     await pollCurrentSession();
                     if (!sessionPollTimer) {
-                        sessionPollTimer = setInterval(pollCurrentSession, 1200);
+                        sessionPollTimer = setInterval(() => pollCurrentSession(false), 1200);
                     }
                 } else {
                     alert("提交人机协同决策未生效，请重试！");
@@ -5506,14 +5515,7 @@ function renderChatStream(sessionData) {
         }
 
         // ================= 8. 控制台与日志 =================
-        function escapeHtml(str) {
-            return String(str)
-                .replace(/&/g, "&amp;")
-                .replace(/</g, "&lt;")
-                .replace(/>/g, "&gt;")
-                .replace(/"/g, "&quot;")
-                .replace(/'/g, "&#039;");
-        }
+        // escapeHtml 已抽离至 /static/js/ui-utils.js 统一提供
 
         function renderConsoleTabs(devices) {
             // 中间流和设备切换联动
@@ -6726,7 +6728,7 @@ function renderChatStream(sessionData) {
 
                         // 重新激活轮询定时器，杜绝因旧状态导致轮询停止
                         if (!sessionPollTimer) {
-                            sessionPollTimer = setInterval(pollCurrentSession, 1200);
+                            sessionPollTimer = setInterval(() => pollCurrentSession(false), 1200);
                         }
                         await pollCurrentSession();
                         loadSessions();
@@ -6859,7 +6861,7 @@ function renderChatStream(sessionData) {
                     // 立即激活轮询接管任务推演流
                     activeSessionId = data.session_id;
                     if (!sessionPollTimer) {
-                        sessionPollTimer = setInterval(pollCurrentSession, 1000);
+                        sessionPollTimer = setInterval(() => pollCurrentSession(false), 1000);
                     }
                     await loadSessions();
                     switchSession(data.session_id);
