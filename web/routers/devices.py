@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """设备列表、投屏、触控与前台应用接口"""
 from fastapi import APIRouter
+import os
 import re
 import time
 import subprocess
@@ -101,13 +102,17 @@ async def get_devices(probe: bool = False, force: bool = False):
     return result
 
 
-def _build_ios_node() -> Dict[str, Any]:
+def _build_ios_node() -> Optional[Dict[str, Any]]:
+    """iOS 执行尚未连接真实 Appium/WDA，默认隐藏演示节点；仅当显式开启 AUTOTEST_ENABLE_IOS_DEMO=1 时返回"""
+    if os.getenv("AUTOTEST_ENABLE_IOS_DEMO") != "1":
+        return None
     return {
         "id": "remote-ios",
         "model": settings.IOS_DEVICE_NAME,
         "platform": "iOS",
         "version": settings.IOS_PLATFORM_VERSION,
-        "status": f"局域网 Mac: {settings.APPIUM_SERVER_URL}"
+        "is_demo": True,
+        "status": f"[演示流程] 局域网 Mac: {settings.APPIUM_SERVER_URL}"
     }
 
 

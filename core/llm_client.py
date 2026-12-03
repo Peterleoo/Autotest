@@ -192,6 +192,17 @@ class LLMClient:
                     system_prompt, user_prompt, image_base64,
                     model=self.model_name, effort=ai_config.CODEX_EFFORT, timeout=ai_config.TIMEOUT,
                 )
+                codex_usage = getattr(self.client, "last_usage", None)
+                if codex_usage is not None and not getattr(codex_usage, "is_empty", True):
+                    self._report_usage(codex_usage)
+                else:
+                    comp_tokens = MemoryManager.estimate_tokens(raw_text or "")
+                    self._report_usage(TokenUsage(
+                        prompt_tokens=est_tokens,
+                        completion_tokens=comp_tokens,
+                        total_tokens=est_tokens + comp_tokens,
+                        model=self.model_name or "codex",
+                    ))
             except Exception as e:
                 logger.warning(f"本机 Codex 调用异常 ({e})，自动降级至 Hermes 企业网关...")
                 try:

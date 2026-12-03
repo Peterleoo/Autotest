@@ -11,15 +11,15 @@ health_score: 100
 health_level: "卓越 (Excellent)"
 status: "active"
 created_at: "2026-10-20"
-updated_at: "2026-11-04"
+updated_at: "2026-12-03"
 owner: "Product Manager"
 ---
 
 # Autotest AI - ProductOS 流程与资产台账
 
-> **核心定位**: 专为非专业测试人员（业务开发、PM、业务测试）打造的 **物理真机优先、多模态智能驱动与零 Token 原生脚本固化工作台**。  
+> **核心定位**: 专为非专业测试人员（业务开发、PM、业务测试）打造的 **Android 真机优先、多模态与纯文本分层驱动及 Python 脚本固化工作台**。  
 > **工作流架构**: 【模式 B · 中型特性流】 ｜ 当前业务焦点：【全景产品定义与基线梳理】 (refinement)  
-> **核心原则**: **真机实测优先，坚决杜绝免机仿真 (Real-Device-First, Zero-Mock Policy)**。
+> **核心原则**: **Android 真机实测优先（Real-Device-First，以代码事实为准见 docs/FEATURES.md）**。
 
 ---
 
@@ -29,7 +29,7 @@ owner: "Product Manager"
   - 三栏沉浸式桌面级工作台（会话历史、中央推演流与 Thought 折叠、右侧投屏/终端 Canvas）。
   - 设备自学习避坑知识库（Cache-First 秒级图文指引 + 自动沉淀）。
 - **坚决不做什么 (Out-of-Scope / Non-Goals)**:
-  - **坚决杜绝免机仿真与假跑**（必须物理真机实跑，确保线上真实质量）；
+  - **坚决不把仿真/演示冒充真实在线真机**（真机模式下无在线设备即拦截；本地模拟与 iOS 演示流程明确标注限制）；
   - **坚决不造脱节的静态原型**（直接以 `web/templates/index.html` 活原型为准）；
   - 暂不引入重型分布式集群与复杂低代码拖拽；
   - 恪守产品经理职责：不越界输出具体后端微服务代码或数据库物理表 DDL。
@@ -56,6 +56,7 @@ owner: "Product Manager"
 
 | 序号 | 交付物名称 | 所属业务焦点 | 物理文件路径 / 访问链接 | 交付日期 | 状态 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
+| + | 按代码事实核对的完整功能清单与差异说明 | 口径校准 (features) | [docs/FEATURES.md](file:///F:/Autotest/docs/FEATURES.md) | 2026-11-28 | 已交付 |
 | + | 需求驱动智能用例生成与自由编排套件 | 功能方案推进 (suite) | [core/test_spec_synthesizer.py](file:///F:/Autotest/core/test_spec_synthesizer.py) | 2026-10-31 | 已交付 |
 | + | 分层感知三级火箭评估与分流器 | 引擎性能优化 (perception) | [ai_engine/screen_parser.py](file:///F:/Autotest/ai_engine/screen_parser.py) | 2026-11-01 | 已交付 |
 | + | 统一时间线标准事件流管理器 (Catalog) | 架构规范推进 (timeline) | [core/timeline_manager.py](file:///F:/Autotest/core/timeline_manager.py) | 2026-11-03 | 已交付 |

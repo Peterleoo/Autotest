@@ -25,6 +25,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from core.token_usage import TokenUsage
+
 logger = logging.getLogger("CodexAppServer")
 
 CONTROL_TIMEOUT = 30.0
@@ -147,6 +149,7 @@ class CodexAppServer:
         self._next_id = 0
         self._pending: Dict[int, "queue.Queue[Any]"] = {}
         self._threads: Dict[str, "queue.Queue[Any]"] = {}
+        self.last_usage: TokenUsage = TokenUsage()
 
     # ---------- 进程与 JSON-RPC ----------
 
@@ -294,7 +297,9 @@ class CodexAppServer:
             if effort:
                 turn_params["effort"] = effort
             turn_id = self._request("turn/start", turn_params)["turn"]["id"]
-            return self._await_turn(box, thread_id, turn_id, timeout or 60.0)
+            text, turn_usage = self._await_turn(box, thread_id, turn_id, timeout or 60.0, model=model)
+            self.last_usage = turn_usage
+            return text
         finally:
             if thread_id:
                 with self._state_lock:
@@ -303,9 +308,26 @@ class CodexAppServer:
             if image_path:
                 Path(image_path).unlink(missing_ok=True)
 
-    def _await_turn(self, box: "queue.Queue[Any]", thread_id: str, turn_id: str, timeout: float) -> str:
+    @staticmethod
+    def _extract_usage(payload: Optional[Dict[str, Any]], model: str = "") -> TokenUsage:
+        if not isinstance(payload, dict):
+            return TokenUsage()
+        last = (payload.get("tokenUsage") or {}).get("last") if "tokenUsage" in payload else payload
+        if not isinstance(last, dict):
+            return TokenUsage()
+        prompt = int(last.get("inputTokens") or last.get("prompt_tokens") or last.get("input_tokens") or 0)
+        completion = int(last.get("outputTokens") or last.get("completion_tokens") or last.get("output_tokens") or 0)
+        total = int(last.get("totalTokens") or last.get("total_tokens") or 0) or (prompt + completion)
+        if total <= 0:
+            return TokenUsage()
+        return TokenUsage(prompt_tokens=prompt, completion_tokens=completion, total_tokens=total, model=model or "codex")
+
+    def _await_turn(
+        self, box: "queue.Queue[Any]", thread_id: str, turn_id: str, timeout: float, model: str = ""
+    ) -> tuple[str, TokenUsage]:
         deadline = time.monotonic() + timeout
         final_text, deltas = None, []
+        latest_usage = TokenUsage()
         while True:
             remaining = deadline - time.monotonic()
             try:
@@ -320,12 +342,20 @@ class CodexAppServer:
                 deltas.append(params.get("delta", ""))
             elif method == "item/completed" and (params.get("item") or {}).get("type") == "agentMessage":
                 final_text = params["item"].get("text", "")
+            elif method == "thread/tokenUsage/updated":
+                extracted = self._extract_usage(params, model=model)
+                if not extracted.is_empty:
+                    latest_usage = extracted
             elif method == "turn/completed":
                 turn = params.get("turn") or {}
                 if turn.get("status") != "completed":
                     reason = (turn.get("error") or {}).get("message") or turn.get("status")
                     raise CodexError(f"Codex 回合未完成: {reason}")
-                return final_text if final_text is not None else "".join(deltas)
+                if latest_usage.is_empty:
+                    extracted = self._extract_usage(turn.get("usage") or params.get("usage"), model=model)
+                    if not extracted.is_empty:
+                        latest_usage = extracted
+                return (final_text if final_text is not None else "".join(deltas)), latest_usage
 
     @staticmethod
     def _write_image(image_base64: str) -> str:

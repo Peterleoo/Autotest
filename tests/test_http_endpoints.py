@@ -1,7 +1,11 @@
 # -*- coding: utf-8 -*-
 import time
 import urllib.request
+import pytest
 
+
+@pytest.mark.e2e
+@pytest.mark.live_device
 def test_screenshot_http():
     print("=== 开始端到端 HTTP 接口性能验证 ===")
     

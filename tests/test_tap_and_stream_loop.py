@@ -5,14 +5,16 @@
 import sys
 import time
 from pathlib import Path
+import pytest
 from playwright.sync_api import sync_playwright
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE_DIR))
 
-def test_pip_tap_and_instant_refresh():
-    artifact_dir = Path(r"C:\Users\Administrator\.gemini\antigravity\brain\aba39f35-e849-49b7-8803-1f8c65a65dd7")
-    out_img = artifact_dir / "verify_tap_and_instant_refresh.png"
+@pytest.mark.e2e
+@pytest.mark.live_device
+def test_pip_tap_and_instant_refresh(tmp_path):
+    out_img = tmp_path / "verify_tap_and_instant_refresh.png"
 
     print("=== 开始验证画中画双缓冲投屏与点击手势即时闭环 ===")
     with sync_playwright() as p:

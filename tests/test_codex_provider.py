@@ -168,3 +168,23 @@ def test_codex_status_and_login_endpoints(monkeypatch):
     assert system.codex_status() == {"logged_in": False, "message": "未登录", "login": {"state": "idle"}}
     res = system.codex_login()
     assert res["success"] is True and res["auth_url"].startswith("https://auth.example/")
+
+
+def test_codex_token_usage_extraction_and_llm_client_reporting(monkeypatch):
+    srv = CodexAppServer(command=FAKE)
+    monkeypatch.setattr(codex_app_server, "get_server", lambda: srv)
+    try:
+        usage = CodexAppServer._extract_usage(
+            {"tokenUsage": {"last": {"inputTokens": 120, "outputTokens": 45, "totalTokens": 165}}},
+            model="gpt-6-luna",
+        )
+        assert usage.prompt_tokens == 120 and usage.completion_tokens == 45 and usage.total_tokens == 165
+        assert usage.model == "gpt-6-luna"
+
+        from core.llm_client import LLMClient
+        client = LLMClient(provider="codex", model="gpt-6-luna")
+        client.chat_decision("系统提示", "用户提示")
+        assert not client.last_usage.is_empty
+        assert client.last_usage.total_tokens > 0
+    finally:
+        srv.close()

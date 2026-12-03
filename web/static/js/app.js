@@ -3735,6 +3735,9 @@
                 if (data.success) {
                     if (body) {
                         const targetProjName = data.app_name || (data.app_id === 'xianghe_zhaofang' ? '象盒找房' : (data.app_id === 'xianghe_workbench' ? '象盒工作台' : data.app_id)) || '本地工程';
+                        const missingAssertWarn = data.missing_assertion
+                            ? `<div class="mt-2 px-2 py-1 rounded text-warning" style="font-size: 11px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.25);">提示：该会话未捕获到终态锚点，脚本仅含动作回放，建议在本地用例看板中补充断言</div>`
+                            : "";
                         body.innerHTML = `
                             <div class="p-3 text-center">
                                 <i class="bi bi-check-circle-fill text-success" style="font-size: 32px;"></i>
@@ -3743,6 +3746,7 @@
                                     已对齐归入【<strong>${escapeHtml(targetProjName)}</strong>】本地用例工程库<br>
                                     自动化脚本：<code>${escapeHtml(data.filename)}</code>
                                 </div>
+                                ${missingAssertWarn}
                                 <button class="btn btn-sm btn-outline-light mt-3 px-4 rounded-pill" data-bs-dismiss="modal" style="font-size: 11.5px;">完成</button>
                             </div>
                         `;
@@ -5400,7 +5404,8 @@ function renderChatStream(sessionData) {
                     const titleText = data.title || "自动化回归用例";
                     const modText = data.module || "业务通用";
                     const isAlready = data.already_saved;
-                    alert(isAlready ? `ℹ️ 该用例已存在于本地库：\n🏷️ 分类：【${modText}】\n🏷️ 标题：${titleText}\n📄 脚本：${data.filename}` : `🎉 用例已成功入库！\n🏷️ 自动分类：【${modText}】\n🏷️ 用例标题：${titleText}\n📄 脚本文件：${data.filename}`);
+                    const assertHint = data.missing_assertion ? "\n⚠️ 提示：该会话未捕获到终态锚点，脚本仅含动作回放，建议在本地用例看板中补充断言。" : "";
+                    alert((isAlready ? `ℹ️ 该用例已存在于本地库：\n🏷️ 分类：【${modText}】\n🏷️ 标题：${titleText}\n📄 脚本：${data.filename}` : `🎉 用例已成功入库！\n🏷️ 自动分类：【${modText}】\n🏷️ 用例标题：${titleText}\n📄 脚本文件：${data.filename}`) + assertHint);
                     
                     if (btn) {
                         btn.className = "btn-linear-ghost text-success";

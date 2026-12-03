@@ -2,6 +2,7 @@ import sys
 import json
 import time
 from pathlib import Path
+import pytest
 from playwright.sync_api import sync_playwright
 
 # 添加工程根目录
@@ -59,10 +60,10 @@ def test_backend_summary_deterministic_id_and_singleton():
     print("✅ 校验 2 通过：get_session 强幂等，多次调用始终保持唯一 1 个测试总结块！")
 
 
-def test_frontend_ui_summary_deduplication():
+@pytest.mark.e2e
+def test_frontend_ui_summary_deduplication(tmp_path):
     print("\n--- 2. 前端端到端 UI 实测：模拟脏数据双总结卡片下的去重拦截 ---")
-    artifact_dir = Path(r"C:\Users\Administrator\.gemini\antigravity\brain\aba39f35-e849-49b7-8803-1f8c65a65dd7")
-    out_img = artifact_dir / "verify_summary_deduplication.png"
+    out_img = tmp_path / "verify_summary_deduplication.png"
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True, channel="chrome")
