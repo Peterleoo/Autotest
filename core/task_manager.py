@@ -21,7 +21,7 @@ from core.timeline_manager import TimelineManager
 from core.device_watchdog import DeviceWatchdog, DEFAULT_WATCHDOG_TIMEOUT
 
 logger = logging.getLogger("TaskManager")
-from core.task_common import BASE_DIR, SESSIONS_STORE_DIR, TEST_SUITES_STORE_DIR  # noqa: F401
+from core.task_common import BASE_DIR, SESSIONS_STORE_DIR, TEST_SUITES_STORE_DIR, validate_session_id  # noqa: F401
 from core.retention import prune_old_files
 from core.task_timeline import TimelineViewMixin
 from core.task_conversation import ConversationMixin
@@ -202,6 +202,12 @@ class TaskManager(TimelineViewMixin, ConversationMixin, PlanningMixin, RuntimeMi
 
     def stop_session(self, session_id: str) -> bool:
         """用户主动彻底停止测试任务：Windows 底层递归强制杀死进程树，终止所有 ADB 管道与后续步骤"""
+        try:
+            validate_session_id(session_id)
+        except ValueError:
+            logger.warning(f"拒绝非法 session_id 的停止请求: {session_id!r}")
+            return False
+
         session = self.sessions.get(session_id)
         if not session:
             return False
@@ -217,15 +223,24 @@ class TaskManager(TimelineViewMixin, ConversationMixin, PlanningMixin, RuntimeMi
             finally:
                 self.session_procs.pop(session_id, None)
 
-        # 2. 强力兜底扫描：彻底杀绝所有关联或可能残留的 run_ai_test.py 进程树，绝无孤儿进程逃逸
+        # 2. 强力兜底扫描：无 shell 拼接读取进程列表并在 Python 侧安全匹配清理，杜绝命令注入风险
         try:
-            cmd = f'powershell -Command "Get-CimInstance Win32_Process | Where-Object {{ $_.CommandLine -like \'*run_ai_test.py*\' -and $_.CommandLine -like \'*{session_id}*\' }} | Select-Object -ExpandProperty ProcessId"'
-            res = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=5)
-            for line in res.stdout.strip().split():
-                if line.isdigit():
-                    pid = int(line)
-                    subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, timeout=3)
-                    logger.info(f"⏹️ 强力兜底清理测试进程 PID: {pid}")
+            ps_cmd = [
+                "powershell", "-NoProfile", "-Command",
+                "Get-CimInstance Win32_Process | Select-Object ProcessId, CommandLine | ConvertTo-Json -Compress",
+            ]
+            res = subprocess.run(ps_cmd, shell=False, capture_output=True, text=True, timeout=5)
+            raw_json = (res.stdout or "").strip()
+            if raw_json:
+                proc_items = json.loads(raw_json)
+                if isinstance(proc_items, dict):
+                    proc_items = [proc_items]
+                for item in proc_items or []:
+                    cmdline = str(item.get("CommandLine") or "")
+                    pid = item.get("ProcessId")
+                    if "run_ai_test.py" in cmdline and session_id in cmdline and isinstance(pid, int):
+                        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, timeout=3)
+                        logger.info(f"⏹️ 强力兜底清理测试进程 PID: {pid}")
         except Exception as e:
             logger.warning(f"兜底清理孤儿进程异常: {e}")
 

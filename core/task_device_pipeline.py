@@ -8,6 +8,7 @@ import logging
 import subprocess
 from pathlib import Path
 from datetime import datetime
+from typing import List, Tuple
 from config.settings import settings
 from core.report_generator import ReportGenerator
 from core.timeline_manager import TimelineManager
@@ -16,6 +17,75 @@ from core.task_common import BASE_DIR, SESSIONS_STORE_DIR
 from core.token_usage import accumulate, parse_usage_line
 
 logger = logging.getLogger("TaskManager")
+
+
+def _classify_pipeline_failure(
+    all_output: List[str],
+    proc_returncode: int,
+    has_goal_achieved: bool,
+    has_fatal_block: bool,
+    last_error_line: str = "",
+) -> Tuple[str, str]:
+    """根据子进程日志与退出码精确归因，避免前文过程性告警覆盖最终致命原因"""
+    if proc_returncode != 0 and has_goal_achieved and not has_fatal_block:
+        return "CHILD_EXIT_NONZERO", f"测试目标已达成，但测试子进程以非零退出码 {proc_returncode} 结束"
+
+    # 优先级 0：明确的应用加载超时
+    for l in reversed(all_output):
+        if "❌ [应用加载超时]" in l:
+            clean_line = l.split("[ERROR]", 1)[-1].strip() if "[ERROR]" in l else l
+            return "APP_LOADING_TIMEOUT", clean_line
+
+    # 优先级 1a：优先取最后一条明确落盘的 [ERROR] 级受阻详情或模型决策异常
+    for idx in range(len(all_output) - 1, -1, -1):
+        l = all_output[idx]
+        if ("❌ 测试受阻详情" in l) or ("❌ [设备自学习阻断]" in l) or ("大模型决策调用异常" in l) or ("❌ 模型决策异常" in l):
+            next_detail = all_output[idx + 1] if idx + 1 < len(all_output) else ""
+            clean_line = l.split("[ERROR]", 1)[-1].strip() if "[ERROR]" in l else l
+            if next_detail and not next_detail.startswith("2026-") and "=====" not in next_detail:
+                reason = f"{clean_line} {next_detail}".strip()
+            else:
+                reason = clean_line
+            err_type = "DEVICE_LEARNING_BLOCKED" if "[设备自学习阻断]" in l else (
+                "LLM_CONNECTION_ERROR" if ("模型" in reason or "400" in reason or "502" in reason or "Gateway" in reason) else "GENERAL_ERROR"
+            )
+            return err_type, reason
+
+    # 优先级 1b：通用模型网关/连接错误（排除纯 httpx INFO 请求行干扰）
+    llm_patterns = [
+        "Google 授权端点异常", "备用网关异常", "502 Bad Gateway",
+        "504 Gateway Time-out", "550 EdgeOne", "ConnectionResetError", "WinError 10054",
+        "API key not valid", "PERMISSION_DENIED", "UNAUTHENTICATED", "RESOURCE_EXHAUSTED",
+        "ReadTimeout", "ConnectTimeout",
+    ]
+    for idx in range(len(all_output) - 1, -1, -1):
+        l = all_output[idx]
+        if "[INFO] HTTP Request:" in l:
+            continue
+        if any(k in l for k in llm_patterns):
+            clean_line = l.split("[ERROR]", 1)[-1].strip() if "[ERROR]" in l else l
+            return "LLM_CONNECTION_ERROR", clean_line
+
+    # 优先级 2：设备脱机/安装失败/底层通信异常
+    for l in reversed(all_output):
+        if any(k in l for k in ["offline", "未安装", "安装失败", "未连接", "device unauthorized", "adb server killed"]):
+            clean_line = l.split("[ERROR]", 1)[-1].strip() if "[ERROR]" in l else l
+            return "DEVICE_ENVIRONMENT_ERROR", clean_line
+
+    # 优先级 3：DSH 核验门禁一票否决
+    for l in reversed(all_output):
+        if any(k in l for k in ["[DSH 核验门禁一票否决]", "DSH Verifier 门禁驳回"]):
+            clean_line = l.split("[ERROR]", 1)[-1].strip() if "[ERROR]" in l else l
+            return "VERIFIER_REJECTED", clean_line
+
+    # 优先级 4：其他底层异常或堆栈
+    for l in reversed(all_output):
+        if any(k in l for k in ["ConnectionError", "RuntimeError", "Traceback", "未找到", "Error", "失败"]):
+            if "❌ AI 自动化测试未能达成预期目标" not in l:
+                clean_line = l.split("[ERROR]", 1)[-1].strip() if "[ERROR]" in l else l
+                return "GENERAL_ERROR", clean_line
+
+    return "GENERAL_ERROR", last_error_line or "测试前置检查未通过或执行中断"
 
 
 class DevicePipelineMixin:
@@ -483,15 +553,22 @@ class DevicePipelineMixin:
 
         # 🛡️ 事实核验 2：检查是否有致命阻断、设备异常或报错退出
         has_fatal_block = any(
-            ("❌ [设备自学习阻断]" in l) or 
-            ("❌ 测试受阻详情" in l) or 
+            ("❌ [设备自学习阻断]" in l) or
+            ("❌ [应用加载超时]" in l) or
+            ("❌ 测试受阻详情" in l) or
             ("❌ AI 自动化测试未能达成预期目标" in l) or
             ("Traceback (most recent call last)" in l)
             for l in all_output
         )
 
-        # 🛡️ 事实核验 3：三位一体强判定：必须进程正常退出(0) + 无致命阻断 + (明确目标达成 或 全部规划步骤完整执行完毕)
-        is_success = (proc.returncode == 0) and (not has_fatal_block) and (has_goal_achieved or is_all_steps_reached)
+        # Windows 控制台收尾信号 3221225786 (0xC000013A)：目标已达成且无致命阻断时不误判为失败
+        clean_exit = (proc.returncode == 0)
+        if proc.returncode == 3221225786 and has_goal_achieved and not has_fatal_block:
+            logger.warning("测试目标已达成且无致命阻断，忽略子进程收尾信号退出码 3221225786")
+            clean_exit = True
+
+        # 🛡️ 事实核验 3：三位一体强判定：必须进程正常退出(0 或受控收尾) + 无致命阻断 + (明确目标达成 或 全部规划步骤完整执行完毕)
+        is_success = clean_exit and (not has_fatal_block) and (has_goal_achieved or is_all_steps_reached)
         dev_state["success"] = is_success
         dev_state["status"] = "PASS" if is_success else "FAIL"
 
@@ -502,76 +579,18 @@ class DevicePipelineMixin:
             # 真实进度收敛：若已提前达成目标，未执行的后续步骤由 _finish_pipeline 标记为 SKIPPED，杜绝暴力伪造全部 COMPLETED
         else:
             session["is_success"] = False
-            fail_reason = ""
-            error_type = "GENERAL_ERROR"
-
-            # 🛡️ 事实核验优先级 1：模型决策与网络通道/网关异常 (最高优先级，直接提取真实原因)
-            llm_patterns = [
-                "模型决策异常", "Google 授权端点异常", "备用网关异常", "502 Bad Gateway",
-                "504 Gateway Time-out", "550 EdgeOne", "ConnectionResetError", "WinError 10054",
-                "API key not valid", "PERMISSION_DENIED", "UNAUTHENTICATED", "RESOURCE_EXHAUSTED",
-                "ReadTimeout", "ConnectTimeout", "大模型决策调用异常"
-            ]
-            for idx, l in enumerate(all_output):
-                if any(k in l for k in llm_patterns):
-                    clean_line = l.split("[ERROR]", 1)[-1].strip() if "[ERROR]" in l else l
-                    next_detail = all_output[idx + 1] if idx + 1 < len(all_output) else ""
-                    if next_detail and not next_detail.startswith("2026-") and "=====" not in next_detail:
-                        fail_reason = f"{clean_line} {next_detail}".strip()
-                    else:
-                        fail_reason = clean_line
-                    error_type = "LLM_CONNECTION_ERROR"
-                    break
-
-            # 🛡️ 事实核验优先级 2：设备自学习阻断 / 测试受阻详情
-            if not fail_reason:
-                for idx, l in enumerate(all_output):
-                    if "❌ [设备自学习阻断]" in l or "❌ 测试受阻详情" in l:
-                        next_detail = all_output[idx + 1] if idx + 1 < len(all_output) else ""
-                        if next_detail and not next_detail.startswith("2026-") and "=====" not in next_detail:
-                            clean_line = l.split("[ERROR]", 1)[-1].strip() if "[ERROR]" in l else l
-                            fail_reason = f"{clean_line} {next_detail}".strip()
-                        else:
-                            fail_reason = l
-                        error_type = "DEVICE_LEARNING_BLOCKED"
-                        break
-
-            # 🛡️ 事实核验优先级 3：设备脱机/安装失败/底层通信异常
-            if not fail_reason:
-                for l in reversed(all_output):
-                    if any(k in l for k in ["offline", "未安装", "安装失败", "未连接", "device unauthorized", "adb server killed"]):
-                        clean_line = l.split("[ERROR]", 1)[-1].strip() if "[ERROR]" in l else l
-                        fail_reason = clean_line
-                        error_type = "DEVICE_ENVIRONMENT_ERROR"
-                        break
-
-            # 🛡️ 事实核验优先级 4：DSH 核验门禁一票否决
-            if not fail_reason:
-                for l in reversed(all_output):
-                    if any(k in l for k in ["[DSH 核验门禁一票否决]", "DSH Verifier 门禁驳回"]):
-                        clean_line = l.split("[ERROR]", 1)[-1].strip() if "[ERROR]" in l else l
-                        fail_reason = clean_line
-                        error_type = "VERIFIER_REJECTED"
-                        break
-
-            # 🛡️ 事实核验优先级 5：其他底层异常或堆栈
-            if not fail_reason:
-                for l in reversed(all_output):
-                    if any(k in l for k in ["ConnectionError", "RuntimeError", "Traceback", "未找到", "Error", "失败"]):
-                        if "❌ AI 自动化测试未能达成预期目标" not in l:
-                            clean_line = l.split("[ERROR]", 1)[-1].strip() if "[ERROR]" in l else l
-                            fail_reason = clean_line
-                            break
-
-            # 🛡️ 目标已达成且无致命阻断时，失败的唯一原因是子进程退出码非 0：如实写明，避免拾取已恢复的中途告警
-            if proc.returncode != 0 and has_goal_achieved and not has_fatal_block:
-                fail_reason = f"测试目标已达成，但测试子进程以非零退出码 {proc.returncode} 结束"
-                error_type = "CHILD_EXIT_NONZERO"
+            error_type, fail_reason = _classify_pipeline_failure(
+                all_output=all_output,
+                proc_returncode=proc.returncode,
+                has_goal_achieved=has_goal_achieved,
+                has_fatal_block=has_fatal_block,
+                last_error_line=last_error_line,
+            )
 
             session["error_type"] = error_type
-            session["error_message"] = fail_reason or last_error_line or "测试前置检查未通过或执行中断"
+            session["error_message"] = fail_reason
             dev_state["error_type"] = error_type
-            dev_state["action"] = f"测试执行受阻：{session['error_message'][:50]}" 
+            dev_state["action"] = f"测试执行受阻：{session['error_message'][:50]}"
 
             # 🛡️ 事实核查：检查整个执行过程中是否真正跨过了前置引导页
             all_thoughts = " ".join([l for l in all_output if "AI 决策:" in l])

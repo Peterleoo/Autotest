@@ -1151,9 +1151,13 @@ class AITestAgent:
         step_count = 0
         execution_success = False
         consecutive_unchanged_screens = 0
+        consecutive_interactive_unchanged = 0
+        consecutive_wait_steps = 0
+        last_action_type = None
         last_screen_fingerprint = None
         final_block_reason = ""
         force_vision = False
+        _LOADING_KEYWORDS = ("努力加载中", "加载中", "正在加载", "请稍候", "Loading", "loading")
 
         while step_count < max_steps:
             if getattr(self, "_stop_requested", False):
@@ -1176,8 +1180,15 @@ class AITestAgent:
             ocr_cached = screen_info.get("ocr_cached", False)
             if ocr_cached or (last_screen_fingerprint is not None and current_screen_fp == last_screen_fingerprint):
                 consecutive_unchanged_screens += 1
+                if last_action_type == "wait":
+                    consecutive_wait_steps += 1
+                elif last_action_type in ("tap", "click", "swipe", "type", "input", "back"):
+                    consecutive_interactive_unchanged += 1
+                    consecutive_wait_steps = 0
             else:
                 consecutive_unchanged_screens = 0
+                consecutive_interactive_unchanged = 0
+                consecutive_wait_steps = 0
             last_screen_fingerprint = current_screen_fp
 
             # 🛡️ 连续未进展时自动升格为视觉攻坚 (Auto-Escalation on Stagnation)
@@ -1242,9 +1253,27 @@ class AITestAgent:
                 status_log = f"视觉 OCR 成功提取屏幕文字元素: {el_count} 个"
                 status_action = "OCR 解析完成"
 
-            # 🛡️ 智能防死锁与设备自学习诊断 (Anti-Deadlock & Self-Learning)
-            if consecutive_unchanged_screens >= 3:
-                logger.warning(f"⚠️ 检测到连续 {consecutive_unchanged_screens} 次操作后真机屏幕完全无响应，启动设备自学习故障诊断...")
+            # 🛡️ 智能防死锁：区分“应用加载卡死（连续 wait / 加载中）”与“触控手势无响应（设备权限或控件拦截）”
+            screen_all_text = " ".join(
+                (el.get("text") or el.get("content_desc") or "")
+                for el in screen_info.get("elements", [])
+            )
+            is_loading_screen = any(kw in screen_all_text for kw in _LOADING_KEYWORDS)
+            if consecutive_wait_steps >= 5 or (consecutive_wait_steps >= 3 and is_loading_screen):
+                final_block_reason = (
+                    f"被测应用页面持续加载超时（连续等待 {consecutive_wait_steps} 步界面未完成加载），"
+                    "属于应用端网络或接口响应故障，非手机设备权限问题。"
+                )
+                logger.error(f"❌ [应用加载超时] {final_block_reason}")
+                self._notify_status({
+                    "step": step_count,
+                    "action": "应用加载超时",
+                    "log": f"❌ [应用加载超时] {final_block_reason}"
+                })
+                break
+
+            if consecutive_interactive_unchanged >= 3:
+                logger.warning(f"⚠️ 检测到连续 {consecutive_interactive_unchanged} 次交互操作后真机屏幕完全无响应，启动设备自学习故障诊断...")
                 try:
                     from core.device_knowledge_manager import device_knowledge_mgr
                     dev_id = getattr(self.driver, "device_id", None)
@@ -1357,6 +1386,13 @@ class AITestAgent:
             quick_skill_action, skill_prompt_patch = SkillRegistry.evaluate_and_activate(screen_info, goal)
             skill_sec = f"\n【动态激活的业务专项技能指南】\n{skill_prompt_patch}\n" if skill_prompt_patch else ""
 
+            wait_warning = ""
+            if consecutive_wait_steps >= 2:
+                wait_warning = (
+                    f"\n⚠️【防加载死等提示】：你已连续执行 wait {consecutive_wait_steps} 次但页面仍未变化；"
+                    "若页面持续卡在加载中，请勿继续盲目输出 wait，可优先尝试 back 返回重试或调用 request_human_help。\n"
+                )
+
             plan_steps_summary = self._get_plan_steps_summary()
             user_prompt = f"""
 【待测目标应用】
@@ -1369,7 +1405,7 @@ class AITestAgent:
 
 【当前已执行的操作历史】
 {json.dumps([{'action': h.get('action'), 'reason': h.get('reason'), 'error': h.get('error')} for h in self.executor.action_history[-4:]], ensure_ascii=False)}
-{oscillation_warning}
+{oscillation_warning}{wait_warning}
 【当前屏幕精简符号化元素列表（借鉴 agent-browser / agent-desktop 规范，优先使用 ref 字段如 "@e1"）】
 {screen_info.get('compact_ref_text') or screen_info['element_summary_text']}{lessons_context}
 
@@ -1539,6 +1575,7 @@ class AITestAgent:
                     "log": f"✅ 操作完成: {decision.get('reason') or decision.get('action')}"
                 })
             # 动作执行后及时固化最新物理锚点与界面状态 (Working Memory)
+            last_action_type = (decision.get("action") or "").lower()
             self._sync_working_memory(screen_info, decision)
 
         logger.info(f"========== 测试结束，共执行 {step_count} 步 ==========")

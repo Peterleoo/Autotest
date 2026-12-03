@@ -13,6 +13,19 @@ class LLMClient:
     """
     统一多模型客户端：支持 Antigravity / DeepSeek / Claude / OpenAI 等
     """
+    _vision_unsupported_models: set = set()
+
+    @staticmethod
+    def _is_image_unsupported_error(err: Exception) -> bool:
+        msg = str(err).lower()
+        return (
+            "does not support image" in msg
+            or "image input" in msg
+            or "vision is not supported" in msg
+            or ("image_url" in msg and "not support" in msg)
+            or ("multimodal" in msg and "not support" in msg)
+        )
+
     def __init__(self, provider: Optional[str] = None, model: Optional[str] = None):
         self.last_usage: TokenUsage = TokenUsage()
         self.provider = (provider or ai_config.PROVIDER).lower()
@@ -199,29 +212,39 @@ class LLMClient:
 
         # 1. Claude / Hermes (Anthropic 格式) 调用分支
         elif self.provider in ["hermes", "claude", "anthropic"]:
-            content = []
-            if image_base64:
-                content.append({
-                    "type": "image",
-                    "source": {
-                        "type": "base64",
-                        "media_type": "image/png",
-                        "data": image_base64
-                    }
-                })
-            content.append({"type": "text", "text": user_prompt})
+            if image_base64 and self.model_name in self._vision_unsupported_models:
+                logger.info(f"模型 [{self.model_name}] 已标记不支持视觉输入，自动以纯文本(UI树+OCR)模式调用")
+                image_base64 = None
 
-            create_kwargs = {
-                "model": self.model_name,
-                "system": system_prompt,
-                "messages": [{"role": "user", "content": content}],
-                "max_tokens": 2048
-            }
+            def _build_anthropic_kwargs(use_image: bool) -> Dict[str, Any]:
+                c = []
+                if use_image and image_base64:
+                    c.append({
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": "image/png",
+                            "data": image_base64
+                        }
+                    })
+                c.append({"type": "text", "text": user_prompt})
+                return {
+                    "model": self.model_name,
+                    "system": system_prompt,
+                    "messages": [{"role": "user", "content": c}],
+                    "max_tokens": 2048
+                }
+
             try:
-                response = self.client.messages.create(**create_kwargs)
+                response = self.client.messages.create(**_build_anthropic_kwargs(bool(image_base64)))
             except Exception as e:
-                logger.error(f"调用模型失败: {e}")
-                raise e
+                if image_base64 and self._is_image_unsupported_error(e):
+                    self._vision_unsupported_models.add(self.model_name)
+                    logger.warning(f"模型 [{self.model_name}] 不支持图像输入，自动降级为纯文本(UI树+OCR)重试...")
+                    response = self.client.messages.create(**_build_anthropic_kwargs(False))
+                else:
+                    logger.error(f"调用模型失败: {e}")
+                    raise e
             self._report_usage(TokenUsage.from_anthropic(getattr(response, "usage", None), self.model_name))
 
             # 遍历 content 取出 text（过滤 thinking block）
@@ -237,44 +260,65 @@ class LLMClient:
 
         # 2. OpenAI / DeepSeek / Antigravity 兼容协议分支
         else:
-            messages = [{"role": "system", "content": system_prompt}]
-            user_content = []
-            if image_base64:
-                user_content.append({
-                    "type": "image_url",
-                    "image_url": {"url": f"data:image/png;base64,{image_base64}"}
-                })
-            user_content.append({"type": "text", "text": user_prompt})
-            messages.append({"role": "user", "content": user_content})
+            if image_base64 and self.model_name in self._vision_unsupported_models:
+                logger.info(f"模型 [{self.model_name}] 已标记不支持视觉输入，自动以纯文本(UI树+OCR)模式调用")
+                image_base64 = None
+
+            def _build_openai_messages(use_image: bool) -> List[Dict[str, Any]]:
+                msgs = [{"role": "system", "content": system_prompt}]
+                u_content = []
+                if use_image and image_base64:
+                    u_content.append({
+                        "type": "image_url",
+                        "image_url": {"url": f"data:image/png;base64,{image_base64}"}
+                    })
+                u_content.append({"type": "text", "text": user_prompt})
+                msgs.append({"role": "user", "content": u_content})
+                return msgs
 
             try:
                 response = self.client.chat.completions.create(
                     model=self.model_name,
-                    messages=messages,
+                    messages=_build_openai_messages(bool(image_base64)),
                     temperature=ai_config.TEMPERATURE,
                     response_format={"type": "json_object"} if "deepseek" not in self.model_name else None
                 )
                 raw_text = response.choices[0].message.content
                 self._report_usage(TokenUsage.from_openai(getattr(response, "usage", None), self.model_name))
             except Exception as e:
-                logger.warning(f"调用 [{self.provider}] 异常: {e}，自动尝试 fallback 到 Hermes 企业网关...")
-                if self.provider != "hermes":
+                if image_base64 and self._is_image_unsupported_error(e):
+                    self._vision_unsupported_models.add(self.model_name)
+                    logger.warning(f"模型 [{self.model_name}] 不支持图像输入，自动降级为纯文本(UI树+OCR)重试...")
                     try:
-                        fallback_client = LLMClient(provider="hermes")
-                        res = fallback_client.chat_decision(system_prompt, user_prompt, image_base64)
-                        self.last_fallback_info = {
-                            "fallback": True,
-                            "original_provider": self.provider,
-                            "fallback_provider": "hermes",
-                            "model": fallback_client.model_name,
-                            "reason": str(e)
-                        }
-                        if isinstance(res, dict):
-                            res["_fallback_info"] = self.last_fallback_info
-                        return res
-                    except Exception:
-                        logger.debug("忽略异常 @ chat_decision", exc_info=True)
-                raise RuntimeError(f"调用模型 [{self.provider}] 异常: {e}")
+                        response = self.client.chat.completions.create(
+                            model=self.model_name,
+                            messages=_build_openai_messages(False),
+                            temperature=ai_config.TEMPERATURE,
+                            response_format={"type": "json_object"} if "deepseek" not in self.model_name else None
+                        )
+                        raw_text = response.choices[0].message.content
+                        self._report_usage(TokenUsage.from_openai(getattr(response, "usage", None), self.model_name))
+                    except Exception as retry_err:
+                        raise RuntimeError(f"调用模型 [{self.provider}] 纯文本降级重试异常: {retry_err}")
+                else:
+                    logger.warning(f"调用 [{self.provider}] 异常: {e}，自动尝试 fallback 到 Hermes 企业网关...")
+                    if self.provider != "hermes":
+                        try:
+                            fallback_client = LLMClient(provider="hermes")
+                            res = fallback_client.chat_decision(system_prompt, user_prompt, image_base64)
+                            self.last_fallback_info = {
+                                "fallback": True,
+                                "original_provider": self.provider,
+                                "fallback_provider": "hermes",
+                                "model": fallback_client.model_name,
+                                "reason": str(e)
+                            }
+                            if isinstance(res, dict):
+                                res["_fallback_info"] = self.last_fallback_info
+                            return res
+                        except Exception:
+                            logger.debug("忽略异常 @ chat_decision", exc_info=True)
+                    raise RuntimeError(f"调用模型 [{self.provider}] 异常: {e}")
 
         parsed_json = self._parse_json_response(raw_text)
         if self.last_fallback_info and isinstance(parsed_json, dict):
