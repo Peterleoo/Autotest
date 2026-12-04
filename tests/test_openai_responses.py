@@ -108,15 +108,33 @@ def test_fetch_models_normalizes_responses_suffix(monkeypatch):
     import json
     from io import BytesIO
     import urllib.request
+    import urllib.error
     from web.routers.system import fetch_remote_models
 
     captured = {}
 
     def fake_urlopen(req, timeout=5):
         captured['url'] = req.full_url
+        captured['timeout'] = timeout
         return BytesIO(json.dumps({'data': [{'id': 'gpt-6.1-sol'}]}).encode('utf-8'))
 
     monkeypatch.setattr(urllib.request, 'urlopen', fake_urlopen)
     res = fetch_remote_models(provider='openai', api_key='sk-mock', base_url='https://api.example.test/v1/responses')
     assert captured['url'] == 'https://api.example.test/v1/models'
+    assert captured['timeout'] == 15
     assert res['success'] is True and res['models'] == ['gpt-6.1-sol']
+
+    # 验证超时与 HTTP 异常返回可读失败原因
+    def fake_timeout(req, timeout=5):
+        raise TimeoutError('timed out')
+
+    monkeypatch.setattr(urllib.request, 'urlopen', fake_timeout)
+    res_to = fetch_remote_models(provider='openai', api_key='sk-mock', base_url='https://api.example.test/v1')
+    assert res_to['success'] is False and '超时' in res_to['message']
+
+    def fake_http_err(req, timeout=5):
+        raise urllib.error.HTTPError(req.full_url, 401, 'Unauthorized', {}, None)
+
+    monkeypatch.setattr(urllib.request, 'urlopen', fake_http_err)
+    res_401 = fetch_remote_models(provider='openai', api_key='sk-bad', base_url='https://api.example.test/v1')
+    assert res_401['success'] is False and '401' in res_401['message']

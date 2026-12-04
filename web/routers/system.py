@@ -266,7 +266,7 @@ def fetch_remote_models(
         models = list_codex_models()
         return {"success": True, "models": models, "message": f"已读取本机 Codex {len(models)} 个支持图片的模型"}
 
-    effective_url = base_url
+    effective_url = base_url if isinstance(base_url, str) and base_url.strip() else None
     if not effective_url:
         if provider == "deepseek":
             effective_url = "https://api.deepseek.com"
@@ -274,13 +274,15 @@ def fetch_remote_models(
             effective_url = os.environ.get("HERMES_BASE_URL", "http://10.10.20.108:8080/v1")
         else:
             effective_url = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")
-            
-    effective_key = api_key or os.environ.get(f"{provider.upper()}_API_KEY", "")
-    
+
+    clean_key = api_key.strip() if isinstance(api_key, str) and api_key.strip() else ""
+    effective_key = clean_key or os.environ.get(f"{provider.upper()}_API_KEY", "")
+
     models_endpoint = models_url(effective_url or "")
 
+    err_detail = ""
     try:
-        import urllib.request, json
+        import urllib.request, urllib.error, json, socket
         req = urllib.request.Request(models_endpoint)
         if effective_key:
             req.add_header("Authorization", f"Bearer {effective_key}")
@@ -289,8 +291,8 @@ def fetch_remote_models(
             req.add_header("originator", "codex_cli_rs")
         else:
             req.add_header("User-Agent", "AutotestAI-Client/2.0")
-        
-        with urllib.request.urlopen(req, timeout=5) as response:
+
+        with urllib.request.urlopen(req, timeout=15) as response:
             res_data = json.loads(response.read().decode("utf-8"))
             data_list = res_data.get("data", [])
             model_ids = []
@@ -299,16 +301,25 @@ def fetch_remote_models(
                     model_ids.append(item["id"])
                 elif isinstance(item, str):
                     model_ids.append(item)
-            
+
             if model_ids:
                 return {
                     "success": True,
                     "models": model_ids,
                     "message": f"成功在线探测并拉取到 {len(model_ids)} 个可用模型"
                 }
+            err_detail = "接口返回模型列表为空"
+    except urllib.error.HTTPError as e:
+        err_detail = f"HTTP {e.code} {e.reason}".strip()
+        logger.debug("拉取模型 HTTP 错误 @ fetch_remote_models", exc_info=True)
+    except (TimeoutError, socket.timeout) as e:
+        err_detail = "请求超时（>15s）"
+        logger.debug("拉取模型超时 @ fetch_remote_models", exc_info=True)
     except Exception as e:
-        logger.debug("忽略异常 @ fetch_remote_models", exc_info=True)
-        
+        raw_msg = str(e)
+        err_detail = "请求超时" if "timed out" in raw_msg.lower() else raw_msg[:80]
+        logger.debug("拉取模型异常 @ fetch_remote_models", exc_info=True)
+
     fallback = []
     if provider == "deepseek":
         fallback = ["deepseek-chat", "deepseek-reasoner"]
@@ -316,11 +327,11 @@ def fetch_remote_models(
         fallback = ["deepseek-flash", "deepseek-chat", "deepseek-coder"]
     else:
         fallback = ["gpt-4o", "gpt-4o-mini", "custom"]
-        
+
     return {
         "success": False,
         "models": fallback,
-        "message": "服务商接口未能即时响应，已加载常用模型列表"
+        "message": f"拉取在线模型失败（{err_detail or '接口未响应'}），已加载常用模型列表"
     }
 
 

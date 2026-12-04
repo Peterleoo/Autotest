@@ -6952,15 +6952,20 @@ function renderChatStream(sessionData) {
             try {
                 const res = await fetch("/api/config/fetch_models", { method: "POST", body: fd });
                 const data = await res.json();
-                if (data.models && data.models.length > 0) {
+                if (data.success && data.models && data.models.length > 0) {
                     dynamicLoadedModels[provider] = data.models;
-                    statusText.innerHTML = `<i class="bi bi-check-circle-fill me-1 text-success"></i> ${data.message}`;
+                    statusText.innerHTML = `<i class="bi bi-check-circle-fill me-1 text-success"></i> ${escapeHtml(data.message || '拉取成功')}`;
                     renderModelOptionsFromList(data.models, data.models[0]);
                 } else {
-                    statusText.innerHTML = `<i class="bi bi-exclamation-circle text-warning me-1"></i> ${data.message || '未获取到模型'}`;
+                    statusText.innerHTML = `<i class="bi bi-exclamation-triangle-fill text-warning me-1"></i> ${escapeHtml(data.message || '未能拉取在线模型')}`;
+                    const existing = dynamicLoadedModels[provider] || [];
+                    if (existing.length === 0 && data.models && data.models.length > 0) {
+                        dynamicLoadedModels[provider] = data.models;
+                        renderModelOptionsFromList(data.models, data.models[0]);
+                    }
                 }
             } catch (e) {
-                statusText.innerHTML = `<i class="bi bi-x-circle text-danger me-1"></i> 动态拉取网络异常: ${e.message}`;
+                statusText.innerHTML = `<i class="bi bi-x-circle text-danger me-1"></i> 动态拉取网络异常: ${escapeHtml(e.message || e)}`;
             }
         }
 
