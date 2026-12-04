@@ -6887,10 +6887,14 @@ function renderChatStream(sessionData) {
             const badgeEl = document.getElementById("currentProviderBadge");
             const googleBox = document.getElementById("googleOauthBox");
             const keyAndUrlRow = document.getElementById("keyAndUrlRow");
+            const openaiExtraRow = document.getElementById("openaiExtraRow");
             const keyInput = document.getElementById("modelApiKeyInput");
             const urlInput = document.getElementById("modelBaseUrlInput");
+            const protoSelect = document.getElementById("modelApiProtocolSelect");
+            const effortSelect = document.getElementById("modelReasoningEffortSelect");
 
             if (badgeEl) badgeEl.innerText = provider.toUpperCase();
+            if (openaiExtraRow) openaiExtraRow.classList.toggle("d-none", provider !== "openai");
 
             const isAgLoggedIn = !!(window._antigravityStatusData?.is_logged_in || currentSystemConfig?.antigravity?.ready);
             if (provider === "antigravity") {
@@ -6912,11 +6916,19 @@ function renderChatStream(sessionData) {
             } else if (provider === "deepseek") {
                 if (titleEl) titleEl.innerHTML = `<i class="bi bi-cpu me-1 text-success"></i>配置 DeepSeek 官方 API 参数`;
                 if (keyAndUrlRow) keyAndUrlRow.classList.remove("d-none");
-                if (urlInput) urlInput.placeholder = "https://api.deepseek.com";
+                if (urlInput) {
+                    urlInput.value = "";
+                    urlInput.placeholder = "https://api.deepseek.com";
+                }
             } else {
                 if (titleEl) titleEl.innerHTML = `<i class="bi bi-sliders me-1 text-warning"></i>配置第三方 / OpenAI 兼容网关`;
                 if (keyAndUrlRow) keyAndUrlRow.classList.remove("d-none");
-                if (urlInput) urlInput.placeholder = "https://api.openai.com/v1 或自建中转地址";
+                if (urlInput) {
+                    urlInput.value = currentSystemConfig?.openai?.base_url || "";
+                    urlInput.placeholder = "https://api.openai.com/v1 或自建中转地址";
+                }
+                if (protoSelect) protoSelect.value = currentSystemConfig?.openai?.api_protocol || "auto";
+                if (effortSelect) effortSelect.value = currentSystemConfig?.openai?.reasoning_effort || "";
             }
 
             // 加载该服务商的模型列表
@@ -7222,6 +7234,10 @@ function renderChatStream(sessionData) {
                     const navDot = document.getElementById("navDot_codex");
                     if (navDot) navDot.className = `status-indicator-dot ${data.codex.ready ? 'dot-online' : 'dot-offline'}`;
                 }
+                if (data.openai) {
+                    const dot = document.getElementById("statusDot_openai");
+                    if (dot) dot.className = `status-indicator-dot ${data.openai.ready ? 'dot-online' : 'dot-offline'}`;
+                }
 
                 // 4. 初始化当前选中的服务商编辑表单
                 selectProviderForEdit(currentActiveProvider);
@@ -7352,6 +7368,12 @@ function renderChatStream(sessionData) {
             formData.append("model", model);
             if (key) formData.append("api_key", key);
             if (baseUrl) formData.append("base_url", baseUrl);
+            if (provider === "openai") {
+                const protoVal = document.getElementById("modelApiProtocolSelect")?.value || "auto";
+                const effortVal = document.getElementById("modelReasoningEffortSelect")?.value ?? "";
+                formData.append("api_protocol", protoVal);
+                formData.append("reasoning_effort", effortVal);
+            }
 
             await fetch("/api/config", { method: "POST", body: formData });
             alert(`AI 提供商 [${provider.toUpperCase()}] 配置已保存并设为当前生效模型：${model}！`);

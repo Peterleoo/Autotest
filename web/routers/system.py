@@ -12,6 +12,7 @@ from fastapi import Form
 from config.settings import settings
 from config.ai_config import ai_config
 from core.auth_manager import AuthManager
+from core.openai_urls import models_url, openai_base_url
 
 from web.shared import (
     logger,
@@ -143,7 +144,14 @@ async def get_config():
         "openai": {
             "ready": bool(ai_config.OPENAI_API_KEY),
             "model": ai_config.OPENAI_MODEL,
-            "available_models": ["gpt-4o", "gpt-4o-mini", "o3-mini", "custom"]
+            "base_url": ai_config.OPENAI_BASE_URL,
+            "api_protocol": ai_config.OPENAI_API_PROTOCOL,
+            "reasoning_effort": ai_config.OPENAI_REASONING_EFFORT,
+            "available_models": (
+                [ai_config.OPENAI_MODEL] + [m for m in ["gpt-4o", "gpt-4o-mini", "o3-mini", "custom"] if m != ai_config.OPENAI_MODEL]
+                if ai_config.OPENAI_MODEL
+                else ["gpt-4o", "gpt-4o-mini", "o3-mini", "custom"]
+            ),
         },
         "codex": {
             "ready": codex_ready,
@@ -163,41 +171,62 @@ async def update_config(
     app_label: Optional[str] = Form(None),
     app_activity: Optional[str] = Form(None),
     api_key: Optional[str] = Form(None),
-    base_url: Optional[str] = Form(None)
+    base_url: Optional[str] = Form(None),
+    api_protocol: Optional[str] = Form(None),
+    reasoning_effort: Optional[str] = Form(None),
 ):
     """在 Web 端动态保存模型配置与切换激活模型"""
     env_path = BASE_DIR / ".env"
-    
+
+    clean_model = model.strip() if isinstance(model, str) and model.strip() else None
+    clean_key = api_key.strip() if isinstance(api_key, str) and api_key.strip() else None
+    clean_url = base_url.strip() if isinstance(base_url, str) and base_url.strip() else None
+    clean_protocol = api_protocol.strip().lower() if isinstance(api_protocol, str) and api_protocol.strip() else None
+    clean_effort = reasoning_effort.strip().lower() if isinstance(reasoning_effort, str) else None
+
     keys_to_set = {
         "AI_PROVIDER": provider,
     }
+    keys_to_unset = set()
 
     if provider == "hermes":
-        if model: keys_to_set["HERMES_MODEL"] = model
-        if api_key: keys_to_set["HERMES_API_KEY"] = api_key
-        if base_url: keys_to_set["HERMES_BASE_URL"] = base_url
+        if clean_model: keys_to_set["HERMES_MODEL"] = clean_model
+        if clean_key: keys_to_set["HERMES_API_KEY"] = clean_key
+        if clean_url: keys_to_set["HERMES_BASE_URL"] = clean_url
     elif provider == "antigravity":
         if not is_antigravity_enabled():
             return JSONResponse({"success": False, "message": ANTIGRAVITY_DISABLED_MSG}, status_code=403)
-        if model:
-            keys_to_set["ANTIGRAVITY_MODEL"] = model
+        if clean_model:
+            keys_to_set["ANTIGRAVITY_MODEL"] = clean_model
             from core.antigravity_oauth import AntigravityOAuth
-            AntigravityOAuth().set_current_model(model)
+            AntigravityOAuth().set_current_model(clean_model)
     elif provider == "deepseek":
-        if model: keys_to_set["DEEPSEEK_MODEL"] = model
-        if api_key: keys_to_set["DEEPSEEK_API_KEY"] = api_key
-        if base_url: keys_to_set["DEEPSEEK_BASE_URL"] = base_url
+        if clean_model: keys_to_set["DEEPSEEK_MODEL"] = clean_model
+        if clean_key: keys_to_set["DEEPSEEK_API_KEY"] = clean_key
+        if clean_url: keys_to_set["DEEPSEEK_BASE_URL"] = clean_url
     elif provider == "codex":
-        if model: keys_to_set["CODEX_MODEL"] = model
+        if clean_model: keys_to_set["CODEX_MODEL"] = clean_model
     else:
-        if model: keys_to_set["OPENAI_MODEL"] = model
-        if api_key: keys_to_set["OPENAI_API_KEY"] = api_key
-        if base_url: keys_to_set["OPENAI_BASE_URL"] = base_url
+        if clean_model: keys_to_set["OPENAI_MODEL"] = clean_model
+        if clean_key: keys_to_set["OPENAI_API_KEY"] = clean_key
+        if clean_url:
+            norm_url = openai_base_url(clean_url)
+            if norm_url:
+                keys_to_set["OPENAI_BASE_URL"] = norm_url
+        if clean_protocol in ("auto", "chat", "responses"):
+            keys_to_set["OPENAI_API_PROTOCOL"] = clean_protocol
+        if clean_effort is not None:
+            if clean_effort in ("low", "medium", "high"):
+                keys_to_set["OPENAI_REASONING_EFFORT"] = clean_effort
+            elif clean_effort in ("", "off", "none"):
+                keys_to_unset.add("OPENAI_REASONING_EFFORT")
 
     # 同步更新运行态环境变量与 .env 文件
     for k, v in keys_to_set.items():
         if v:
             os.environ[k] = str(v)
+    for k in keys_to_unset:
+        os.environ.pop(k, None)
 
     # 核心：实时同步内存中全局 ai_config 单例
     ai_config.PROVIDER = provider
@@ -207,14 +236,15 @@ async def update_config(
     else:
         existing_env = ""
 
-    env_lines = [l for l in existing_env.split("\n") if l.strip() and not any(l.startswith(k + "=") for k in keys_to_set.keys())]
+    remove_keys = set(keys_to_set.keys()) | keys_to_unset
+    env_lines = [l for l in existing_env.split("\n") if l.strip() and not any(l.startswith(k + "=") for k in remove_keys)]
     for k, v in keys_to_set.items():
         if v:
             env_lines.append(f"{k}={v}")
 
     env_path.write_text("\n".join(env_lines), encoding="utf-8")
-    
-    current_m = keys_to_set.get(f"{provider.upper()}_MODEL") or model or "default"
+
+    current_m = keys_to_set.get(f"{provider.upper()}_MODEL") or clean_model or "default"
     return {"success": True, "message": f"成功切换为 [{provider.upper()}] 模型: {current_m}"}
 
 
@@ -247,21 +277,18 @@ def fetch_remote_models(
             
     effective_key = api_key or os.environ.get(f"{provider.upper()}_API_KEY", "")
     
-    url = (effective_url or "").rstrip("/")
-    if not url.endswith("/models"):
-        if "/v1" in url:
-            models_endpoint = f"{url}/models"
-        else:
-            models_endpoint = f"{url}/v1/models"
-    else:
-        models_endpoint = url
+    models_endpoint = models_url(effective_url or "")
 
     try:
         import urllib.request, json
         req = urllib.request.Request(models_endpoint)
         if effective_key:
             req.add_header("Authorization", f"Bearer {effective_key}")
-        req.add_header("User-Agent", "AutotestAI-Client/2.0")
+        if provider == "openai":
+            req.add_header("User-Agent", "codex_cli_rs")
+            req.add_header("originator", "codex_cli_rs")
+        else:
+            req.add_header("User-Agent", "AutotestAI-Client/2.0")
         
         with urllib.request.urlopen(req, timeout=5) as response:
             res_data = json.loads(response.read().decode("utf-8"))

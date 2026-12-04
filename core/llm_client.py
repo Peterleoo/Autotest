@@ -5,6 +5,7 @@ from typing import Dict, Any, List, Optional
 from config.ai_config import ai_config
 from core.token_usage import TokenUsage, format_usage_line
 from core.antigravity_credentials import AntigravityDisabled
+from core.openai_urls import openai_base_url
 
 logger = logging.getLogger("LLMClient")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -108,9 +109,10 @@ class LLMClient:
                 from openai import OpenAI
                 self.client = OpenAI(
                     api_key=ai_config.OPENAI_API_KEY,
-                    base_url=ai_config.OPENAI_BASE_URL,
+                    base_url=openai_base_url(ai_config.OPENAI_BASE_URL),
                     timeout=ai_config.TIMEOUT,
-                    max_retries=1
+                    max_retries=1,
+                    default_headers={"User-Agent": "codex_cli_rs", "originator": "codex_cli_rs"},
                 )
                 self.model_name = self.override_model or ai_config.OPENAI_MODEL
             except Exception as e:
@@ -287,28 +289,74 @@ class LLMClient:
                 msgs.append({"role": "user", "content": u_content})
                 return msgs
 
-            try:
-                response = self.client.chat.completions.create(
-                    model=self.model_name,
-                    messages=_build_openai_messages(bool(image_base64)),
-                    temperature=ai_config.TEMPERATURE,
-                    response_format={"type": "json_object"} if "deepseek" not in self.model_name else None
-                )
-                raw_text = response.choices[0].message.content
+            def _call_responses(use_image: bool) -> str:
+                content = [{"type": "input_text", "text": user_prompt}]
+                if use_image and image_base64:
+                    content.insert(0, {"type": "input_image", "image_url": f"data:image/png;base64,{image_base64}"})
+                req_kwargs: Dict[str, Any] = {
+                    "model": self.model_name,
+                    "instructions": system_prompt,
+                    "input": [{"role": "user", "content": content}],
+                    "stream": True,
+                }
+                effort = ai_config.OPENAI_REASONING_EFFORT
+                if effort in ("low", "medium", "high"):
+                    req_kwargs["reasoning"] = {"effort": effort}
+                stream = self.client.responses.create(**req_kwargs)
+                parts = []
+                completed = False
+                try:
+                    for event in stream:
+                        kind = getattr(event, "type", "")
+                        if kind == "response.output_text.delta":
+                            parts.append(getattr(event, "delta", ""))
+                        elif kind == "response.completed":
+                            completed = True
+                            result = event.response
+                            self._report_usage(TokenUsage.from_responses(getattr(result, "usage", None), self.model_name))
+                            if not parts:
+                                parts.append(getattr(result, "output_text", "") or "")
+                        elif kind in ("response.failed", "response.incomplete", "error"):
+                            raise RuntimeError(f"Responses 流式请求失败: {event}")
+                finally:
+                    close = getattr(stream, "close", None)
+                    if close:
+                        close()
+                if not completed:
+                    raise RuntimeError("Responses 流在完成前中断")
+                return "".join(parts)
+
+            def _call_openai(use_image: bool) -> str:
+                protocol = ai_config.OPENAI_API_PROTOCOL if self.provider == "openai" else "auto"
+                if protocol not in ("auto", "chat", "responses"):
+                    raise ValueError(f"不支持的 OPENAI_API_PROTOCOL: {protocol}")
+                if protocol == "responses":
+                    return _call_responses(use_image)
+                try:
+                    response = self.client.chat.completions.create(
+                        model=self.model_name,
+                        messages=_build_openai_messages(use_image),
+                        temperature=ai_config.TEMPERATURE,
+                        response_format={"type": "json_object"} if "deepseek" not in self.model_name else None,
+                    )
+                except Exception as err:
+                    if (self.provider == "openai" and protocol == "auto"
+                            and getattr(err, "status_code", None) == 400
+                            and "chat_completions_disabled" in str(err).lower()):
+                        logger.info("服务端禁用 Chat Completions，切换到 Responses 流式接口")
+                        return _call_responses(use_image)
+                    raise
                 self._report_usage(TokenUsage.from_openai(getattr(response, "usage", None), self.model_name))
+                return response.choices[0].message.content
+
+            try:
+                raw_text = _call_openai(bool(image_base64))
             except Exception as e:
                 if image_base64 and self._is_image_unsupported_error(e):
                     self._vision_unsupported_models.add(self.model_name)
                     logger.warning(f"模型 [{self.model_name}] 不支持图像输入，自动降级为纯文本(UI树+OCR)重试...")
                     try:
-                        response = self.client.chat.completions.create(
-                            model=self.model_name,
-                            messages=_build_openai_messages(False),
-                            temperature=ai_config.TEMPERATURE,
-                            response_format={"type": "json_object"} if "deepseek" not in self.model_name else None
-                        )
-                        raw_text = response.choices[0].message.content
-                        self._report_usage(TokenUsage.from_openai(getattr(response, "usage", None), self.model_name))
+                        raw_text = _call_openai(False)
                     except Exception as retry_err:
                         raise RuntimeError(f"调用模型 [{self.provider}] 纯文本降级重试异常: {retry_err}")
                 else:

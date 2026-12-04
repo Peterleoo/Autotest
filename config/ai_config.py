@@ -79,6 +79,14 @@ class AIConfig:
     def OPENAI_MODEL(self) -> str:
         return os.getenv("OPENAI_MODEL", "gpt-4o")
 
+    @property
+    def OPENAI_API_PROTOCOL(self) -> str:
+        return os.getenv("OPENAI_API_PROTOCOL", "auto").lower()
+
+    @property
+    def OPENAI_REASONING_EFFORT(self) -> str:
+        return os.getenv("OPENAI_REASONING_EFFORT", "").strip().lower()
+
     # 5. 本机 Codex（共用 codex login 的 ChatGPT 登录，经 app-server 调用；需手动切换启用）
     @property
     def CODEX_MODEL(self) -> str:

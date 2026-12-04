@@ -973,6 +973,26 @@
                                 </div>
                             </div>
 
+                            <div class="row g-2 mb-2 d-none" id="openaiExtraRow">
+                                <div class="col-md-6">
+                                    <label class="form-label" style="font-size: 11.5px; color: var(--text-sub); margin-bottom: 5px;">接口协议</label>
+                                    <select id="modelApiProtocolSelect" class="fidelity-input">
+                                        <option value="auto">自动检测（按需切 Responses）</option>
+                                        <option value="responses">Responses API (/v1/responses)</option>
+                                        <option value="chat">Chat Completions (/chat/completions)</option>
+                                    </select>
+                                </div>
+                                <div class="col-md-6">
+                                    <label class="form-label" style="font-size: 11.5px; color: var(--text-sub); margin-bottom: 5px;">推理强度</label>
+                                    <select id="modelReasoningEffortSelect" class="fidelity-input">
+                                        <option value="">默认（不指定）</option>
+                                        <option value="low">Low（低延迟推荐）</option>
+                                        <option value="medium">Medium（均衡）</option>
+                                        <option value="high">High（深度推理）</option>
+                                    </select>
+                                </div>
+                            </div>
+
                             <!-- 动态拉取在线模型条 -->
                             <div class="fidelity-fetch-bar">
                                 <div class="d-flex align-items-center gap-2" style="font-size: 11.5px; color: var(--status-green, #10b981);">

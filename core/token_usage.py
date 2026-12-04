@@ -47,6 +47,15 @@ class TokenUsage:
         return TokenUsage(prompt, completion, total, model)
 
     @staticmethod
+    def from_responses(usage: Any, model: str = "") -> "TokenUsage":
+        if usage is None:
+            return TokenUsage(model=model)
+        prompt = int(_field(usage, "input_tokens"))
+        completion = int(_field(usage, "output_tokens"))
+        total = int(_field(usage, "total_tokens")) or prompt + completion
+        return TokenUsage(prompt, completion, total, model)
+
+    @staticmethod
     def from_anthropic(usage: Any, model: str = "") -> "TokenUsage":
         """Anthropic Messages API 的 response.usage（无 total 字段，需自行求和）"""
         if usage is None:
