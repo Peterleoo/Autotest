@@ -392,56 +392,125 @@
         </div>
     </div>
 
-    <!-- ======================= 模式 B：本地用例视图 (桌面端风格本地回归测试资产看板) ======================= -->
+    <!-- ======================= 模式 B：本地回归工作台 V2 (三栏联动：用例清单｜步骤时间轴｜内嵌真机) ======================= -->
     <div id="workspaceLocalView" class="d-flex flex-column flex-grow-1 overflow-hidden d-none" style="flex: 1 1 0px; min-height: 0;">
-        <div class="local-workspace-container">
-            <!-- 顶部资产概览与操作栏 (固定吸顶区) -->
-            <div class="local-workspace-header">
-                <div class="d-flex justify-content-between align-items-center pb-2 border-bottom" style="border-color: var(--border-subtle) !important;">
-                    <div class="d-flex align-items-center gap-2 flex-wrap">
-                        <div class="fw-semibold d-flex align-items-center gap-2" style="font-size: 15px; color: var(--text-main);">
-                            <i class="bi bi-folder-check"></i>
-                            <span id="localWorkspaceTitle">本地回归</span>
-                            <span class="mono-tag mono-tag-active" id="localCaseTotalCountBadge">0 用例</span>
+        <div class="local-v2-grid" id="localWorkbenchGrid">
+            <!-- 栏 1：左栏极简用例资产列表 -->
+            <section class="local-pane-list">
+                <div class="local-pane-list-header">
+                    <div class="d-flex align-items-center justify-content-between gap-2">
+                        <div class="d-flex align-items-center gap-1.5 text-truncate">
+                            <span class="fw-semibold" style="font-size: 13px; color: var(--text-main);" id="localWorkspaceTitle">本地回归</span>
+                            <span class="mono-tag mono-tag-active" id="localCaseTotalCountBadge">0</span>
                         </div>
+                        <div class="d-flex align-items-center gap-1.5 flex-shrink-0">
+                            <label class="d-inline-flex align-items-center gap-1 small text-muted" style="font-size: 11px; cursor: pointer; user-select: none;" title="全选当前筛选用例">
+                                <input type="checkbox" class="form-check-input m-0" id="localSelectAllCheckbox" onchange="toggleSelectAllLocalCases(this.checked)">
+                                <span>全选</span>
+                            </label>
+                            <button type="button" class="icon-btn" onclick="loadSolidifiedCasesWorkspace()" title="刷新列表">
+                                <i class="bi bi-arrow-clockwise"></i>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="d-flex align-items-center gap-1.5 mt-2">
+                        <select id="localModuleSelect" class="form-select form-select-sm local-v2-select" onchange="onFilterLocalModuleChange(this.value)" title="按业务模块筛选">
+                            <option value="ALL">全部模块</option>
+                        </select>
+                        <div class="position-relative flex-grow-1">
+                            <input type="text" id="localCaseSearchInput" class="form-control form-control-sm local-v2-search" placeholder="搜索用例..." oninput="onSearchLocalCases(this.value)">
+                            <i class="bi bi-search position-absolute text-muted" style="left: 8px; top: 7px; font-size: 11px;"></i>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="local-pane-list-body" id="localCasesWorkspaceList">
+                    <div class="small text-muted p-3 text-center">正在加载本地用例...</div>
+                </div>
+            </section>
+
+            <!-- 栏 2：中栏步骤时间轴、起跑控制与诊断结果 -->
+            <section class="local-pane-stage">
+                <div class="local-stage-header">
+                    <div class="d-flex align-items-center gap-2 flex-wrap">
                         <span class="local-device-pill" id="localTargetDevicePill">检测设备中...</span>
+                        <div class="local-v2-segmented" id="localLaunchModeSwitch" title="选择每次执行前的起点状态">
+                            <button type="button" class="local-seg-btn active" data-mode="restart" onclick="setLocalLaunchMode('restart')">重启首页</button>
+                            <button type="button" class="local-seg-btn" data-mode="current" onclick="setLocalLaunchMode('current')">当前页</button>
+                        </div>
                     </div>
                     <div class="d-flex align-items-center gap-2">
-                        <label class="d-inline-flex align-items-center gap-1.5 small text-muted" style="font-size: 11.5px; cursor: pointer; user-select: none;">
-                            <input type="checkbox" class="form-check-input m-0" id="localSelectAllCheckbox" onchange="toggleSelectAllLocalCases(this.checked)">
-                            <span>全选</span>
-                        </label>
-                        <button class="btn btn-sm btn-primary py-1 px-2.5 d-flex align-items-center gap-1.5" id="btnBatchRunLocal" onclick="runBatchLocalRegression()" style="font-size: 11.5px; border-radius: 6px;">
-                            <i class="bi bi-play-circle-fill"></i>
-                            <span>批量回归</span>
-                        </button>
-                        <button class="icon-btn" onclick="loadSolidifiedCasesWorkspace()" title="刷新用例列表">
-                            <i class="bi bi-arrow-clockwise"></i>
+                        <span class="local-run-progress-text" id="localRunProgressText">就绪</span>
+                        <button type="button" class="btn btn-sm btn-primary local-v2-run-btn" id="btnLocalRunPrimary" onclick="onClickLocalPrimaryRun()">
+                            <i class="bi bi-play-fill"></i>
+                            <span>运行此用例</span>
                         </button>
                     </div>
                 </div>
 
-                <!-- 模块分类与检索过滤条 -->
-                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
-                    <div class="local-filter-group-capsule" id="localCategoryTabs">
-                        <span class="local-filter-pill active" onclick="filterLocalCases('ALL', this)">全部</span>
-                    </div>
+                <!-- 批量多条运行队列状态胶囊条 -->
+                <div class="local-batch-queue d-none" id="localBatchQueueBar"></div>
 
-                    <div style="width: 230px; position: relative;">
-                        <input type="text" id="localCaseSearchInput" class="form-control form-control-sm" placeholder="搜索用例名、描述、脚本..." style="padding-left: 28px; border-radius: 8px;" oninput="onSearchLocalCases(this.value)">
-                        <i class="bi bi-search position-absolute text-muted" style="left: 9px; top: 7px; font-size: 11px;"></i>
+                <!-- 用例细节抬头与视图切换 -->
+                <div class="local-stage-subbar" id="localStageSubbar">
+                    <div class="d-flex align-items-center gap-2 min-w-0 flex-grow-1">
+                        <div class="local-v2-segmented" id="localStageTabSwitch">
+                            <button type="button" class="local-seg-btn active" data-tab="steps" onclick="switchLocalStageTab('steps')">步骤时间轴</button>
+                            <button type="button" class="local-seg-btn" data-tab="code" onclick="switchLocalStageTab('code')">Python 源码</button>
+                        </div>
+                        <span class="local-stage-case-title text-truncate" id="localStageCaseTitle">未选择用例</span>
+                    </div>
+                    <div class="d-flex align-items-center gap-1.5 flex-shrink-0" id="localStageToolbarActions">
+                        <button type="button" class="local-v2-ghost-btn" id="btnLocalAddStep" onclick="addLocalStepInline()" title="新增一步动作或断言">
+                            <i class="bi bi-plus-lg"></i><span>加步骤</span>
+                        </button>
+                        <button type="button" class="local-v2-ghost-btn is-accent d-none" id="btnLocalSaveCase" onclick="saveLocalStageChanges()" title="保存修改并同步脚本">
+                            <i class="bi bi-check2"></i><span>保存</span>
+                        </button>
+                        <button type="button" class="local-v2-ghost-btn" id="btnLocalAiRepair" onclick="repairCurrentCaseWithAi()" title="在 AI 模式中修复或扩展此用例">
+                            <i class="bi bi-stars"></i><span>AI 接续</span>
+                        </button>
                     </div>
                 </div>
 
-                <!-- 原地执行状态与聚合结果横幅 -->
-                <div id="localRegressionResultBar" class="local-run-banner d-none"></div>
-            </div>
+                <!-- 主体：步骤时间轴或代码编辑区 -->
+                <div class="local-stage-body" id="localStageBody">
+                    <div class="local-v2-empty">选择左侧用例即可查看步骤、编辑断言或实时回放</div>
+                </div>
+            </section>
 
-            <!-- 结构化用例列表独立滚动区 (永不撑高父级) -->
-            <div class="local-workspace-body" id="localCasesWorkspaceList">
-                <div class="small text-muted p-3 text-center">正在加载本地用例资产...</div>
-            </div>
+            <!-- 栏 3：右栏固定内嵌真机实时画面 -->
+            <aside class="local-pane-device" id="localDevicePane">
+                <div class="local-device-bar">
+                    <div class="d-flex align-items-center gap-1.5 min-w-0">
+                        <span class="local-live-dot" id="localLiveDot"></span>
+                        <span class="text-truncate fw-medium" style="font-size: 11.5px; color: var(--text-main);" id="localDevicePaneTitle">真机视图</span>
+                    </div>
+                    <div class="d-flex align-items-center gap-1 flex-shrink-0">
+                        <button type="button" class="local-v2-micro-btn" onclick="sendLocalDeviceKey('back')" title="返回键"><i class="bi bi-chevron-left"></i></button>
+                        <button type="button" class="local-v2-micro-btn" onclick="sendLocalDeviceKey('home')" title="主页键"><i class="bi bi-circle"></i></button>
+                        <button type="button" class="local-v2-micro-btn" onclick="refreshLocalEmbeddedFrame(true)" title="刷新画面"><i class="bi bi-arrow-clockwise"></i></button>
+                        <button type="button" class="local-v2-micro-btn" id="btnToggleLocalDevicePane" onclick="toggleLocalDevicePane()" title="收起/展开画面"><i class="bi bi-layout-sidebar-reverse"></i></button>
+                    </div>
+                </div>
+
+                <div class="local-screen-box" id="localEmbeddedScreenBox" onclick="handleLocalScreenClick(event)">
+                    <img id="localEmbeddedScreenImg" class="local-screen-img d-none" alt="真机实时画面" draggable="false">
+                    <div class="local-touch-ripple" id="localEmbeddedTouchRipple"></div>
+                    <div class="local-touch-label d-none" id="localEmbeddedTouchLabel"></div>
+                    <div class="local-screen-placeholder" id="localEmbeddedScreenPlaceholder">
+                        <i class="bi bi-phone" style="font-size: 26px; opacity: 0.45;"></i>
+                        <span>等待连接真机画面...</span>
+                    </div>
+                </div>
+            </aside>
         </div>
+    </div>
+
+    <!-- 失败截图大图预览灯箱 -->
+    <div id="localShotLightbox" class="local-shot-lightbox d-none" onclick="closeLocalShotLightbox()">
+        <img id="localShotLightboxImg" alt="失败现场截图">
     </div>
 </main>
 
@@ -1230,6 +1299,7 @@
     <!-- 前端核心交互脚本 -->
     <script src="/static/js/ui-utils.js?v={{ asset_version }}"></script>
     <script src="/static/js/app.js?v={{ asset_version }}"></script>
+    <script src="/static/js/local-regression.js?v={{ asset_version }}"></script>
     <!-- 全屏高亮聚光灯新手向导 (Spotlight Tour Overlay) -->
     <div class="tour-overlay" id="onboardingTourOverlay" style="display: none;">
         <div class="tour-spotlight" id="tourSpotlight"></div>

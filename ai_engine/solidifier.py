@@ -112,6 +112,15 @@ def robust_swipe(driver, direction="up", repeat=1):
         elif direction == "right":
             driver.swipe(int(w * 0.12), h // 2, int(w * 0.88), h // 2, 350)
         time.sleep(0.3)
+
+
+def robust_assert_text(driver, expected: str):
+    """双模文本断言：优先 UI 树快速匹配，超时或未命中自动降级本地 0 Token OCR"""
+    if hasattr(driver, "assert_text_visible"):
+        ok, _source, msg = driver.assert_text_visible(expected)
+        assert ok, msg
+    else:
+        assert expected in driver.page_source, f"业务断言失败：界面未出现预期内容 [{expected}]"
 '''
 
 
@@ -232,10 +241,9 @@ class Solidifier:
 
             elif action == "assert_text":
                 expected = str(step.get("expected", ""))
-                fail_msg = f"业务断言失败：界面未出现预期内容 [{expected}]"
                 steps_code.append(
-                    f"    # 步骤 {i}: 校验界面是否包含预期内容 [{_one_line(expected)}]\n"
-                    f"    assert {repr(expected)} in driver.page_source, {repr(fail_msg)}"
+                    f"    # 步骤 {i}: 双模断言界面出现预期内容 [{_one_line(expected)}]\n"
+                    f"    robust_assert_text(driver, {repr(expected)})"
                 )
 
             elif action == "call_api":

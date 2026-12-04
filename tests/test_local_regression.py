@@ -285,3 +285,232 @@ def test_save_session_to_local_case_persists_app_package(solid_workspace, tmp_pa
     meta = cases_router.load_cases_metadata(solid_workspace / "xianghe_app_pkg")
     assert meta[fn]["app_package"] == "com.apicloud.persist"
     assert meta[fn]["app_id"] == "xianghe_app_pkg"
+
+
+def test_parse_steps_from_py_and_roundtrip_case_steps(solid_workspace, monkeypatch):
+    from core.local_replay_runner import parse_steps_from_py, steps_to_action_history
+
+    app_dir = solid_workspace / "v2_app"
+    app_dir.mkdir()
+    script_file = app_dir / "custom_flow-01.py"
+    script_file.write_text(
+        '''
+import time
+def test_sample(driver):
+    # 步骤 1: 滑动浏览列表
+    robust_swipe(driver, direction='up', repeat=2)
+    time.sleep(1)
+    # 步骤 2: 输入搜索词
+    robust_type(driver, text='搜索', res_id='edt_q', rel_x=0.5, rel_y=0.1, input_text='精装两居')
+    time.sleep(1)
+    # 步骤 3: 点击搜索结果
+    robust_click(driver, text='立即查看', rel_x=0.5, rel_y=0.6)
+    time.sleep(1)
+    # 步骤 4: 断言结果
+    assert '两居' in driver.page_source
+    # 步骤 5: 双模断言
+    robust_assert_text(driver, '总价')
+''',
+        encoding="utf-8",
+    )
+    cases_router.save_cases_metadata(
+        {"custom_flow-01.py": {"id": "C9", "title": "V2搜索流", "module": "房源搜索"}},
+        app_dir,
+    )
+
+    steps = parse_steps_from_py(script_file)
+    assert [s["type"] for s in steps] == ["swipe", "type", "tap", "assert_text", "assert_text"]
+    assert steps[0]["direction"] == "up" and steps[0]["repeat"] == 2
+    assert steps[1]["input_text"] == "精装两居"
+    assert steps[2]["text"] == "立即查看" and steps[2]["rel_y"] == 0.6
+    assert steps[3]["expected"] == "两居"
+    assert steps[4]["expected"] == "总价"
+
+    # 通过 V2 接口修改步骤并保存：必须原文件名覆写，不能产生新文件
+    edited_steps = [
+        {"type": "swipe", "label": "下滑刷新", "direction": "down", "repeat": 1},
+        {"type": "assert_text", "label": "校验首页标识", "expected": "推荐房源"},
+    ]
+    history = steps_to_action_history(edited_steps)
+    assert len(history) == 2 and history[1]["action"] == "assert_text"
+
+    save_res = asyncio.run(
+        cases_router.save_local_replay_case_steps(
+            {"filename": "custom_flow-01.py", "app_id": "v2_app", "steps": edited_steps}
+        )
+    )
+    assert save_res["success"] is True
+    assert list(app_dir.glob("*.py")) == [script_file]
+    assert "robust_assert_text(driver, '推荐房源')" in save_res["code"]
+    detail = asyncio.run(cases_router.get_local_replay_case_detail("custom_flow-01.py", app_id="v2_app"))
+    assert detail["success"] is True
+    assert [s["type"] for s in detail["steps"]] == ["swipe", "assert_text"]
+
+
+def test_native_adb_driver_force_restart_and_dual_mode_assert(monkeypatch):
+    import core.native_adb_driver as nad
+    from core.vision_ocr import VisionOCR
+
+    exec_cmds = []
+
+    def fake_detect(self):
+        self.device_id = "dev_v2"
+
+    def fake_execute(self, cmd_args, timeout=15):
+        exec_cmds.append(list(cmd_args))
+        if cmd_args[:3] == ["shell", "cmd", "package"]:
+            return SimpleNamespace(returncode=0, stdout="com.demo/.MainActivity\n", stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(nad.NativeADBDriver, "_detect_device", fake_detect)
+    monkeypatch.setattr(nad.NativeADBDriver, "ensure_device_awake", lambda self: None)
+    monkeypatch.setattr(nad.NativeADBDriver, "execute_adb", fake_execute)
+
+    drv = nad.NativeADBDriver(device_id="dev_v2")
+    drv.launch_app("com.demo", force_restart=True)
+    assert ["shell", "am", "force-stop", "com.demo"] in exec_cmds
+    assert any(c[:3] == ["shell", "am", "start"] for c in exec_cmds)
+
+    # UI 树为空时自动降级本地 VisionOCR 断言
+    monkeypatch.setattr(drv, "get_page_source", lambda timeout=10: "<hierarchy></hierarchy>")
+    monkeypatch.setattr(drv, "get_screenshot_as_png", lambda: b"\x89PNGmock")
+    monkeypatch.setattr(VisionOCR, "recognize_elements", staticmethod(lambda img, use_cache=False: ([{"text": "精选房源详情", "center": [100, 200]}], False)))
+
+    ok, src, msg = drv.assert_text_visible("房源详情", ui_timeout=3)
+    assert ok is True and src == "ocr" and msg == ""
+
+    ok2, src2, msg2 = drv.assert_text_visible("完全不存在的字段", ui_timeout=3)
+    assert ok2 is False and "精选房源详情" in msg2
+
+
+def test_local_replay_runner_async_failure_screenshot_and_stop(solid_workspace, monkeypatch):
+    import core.local_replay_runner as lrr
+    import core.native_adb_driver as nad
+
+    monkeypatch.setattr(lrr, "REPORTS_DIR", solid_workspace / "_reports")
+
+    class FakeDriver:
+        def __init__(self, device_id=None):
+            self.device_id = device_id
+
+        def get_window_size(self):
+            return {"width": 1080, "height": 2160}
+
+        def launch_app(self, pkg, force_restart=False):
+            return None
+
+        def get_page_source(self, timeout=10):
+            return "<hierarchy></hierarchy>"
+
+        def tap(self, positions):
+            return None
+
+        def swipe(self, *args):
+            return None
+
+        def assert_text_visible(self, expected, ui_timeout=3):
+            return False, "ui_tree+ocr", f"未找到预期文案「{expected}」"
+
+        def get_screenshot_as_png(self):
+            return b"\x89PNG\r\n\x1a\nfake"
+
+        def quit(self):
+            return None
+
+    monkeypatch.setattr(nad, "NativeADBDriver", FakeDriver)
+    runner = lrr.LocalReplayRunner()
+    recorded = []
+
+    case_dir = solid_workspace / "app_a"
+    start_res = runner.start_run(
+        app_id="app_a",
+        case_items=[{
+            "filename": "test_login_ok.py",
+            "path": case_dir / "test_login_ok.py",
+            "case_dir": case_dir,
+            "title": "失败截图测试",
+            "app_package": "com.example.test",
+            "steps": [
+                {"id": "step_1", "type": "tap", "label": "点击登录", "rel_x": 0.5, "rel_y": 0.5},
+                {"id": "step_2", "type": "assert_text", "label": "校验首页", "expected": "我的首页"},
+                {"id": "step_3", "type": "wait", "label": "后续步", "seconds": 1},
+            ],
+        }],
+        device_id="dev_usb_01",
+        launch_mode="restart",
+        on_case_finished=lambda item, snap: recorded.append(snap),
+    )
+    assert start_res["success"] is True
+    run_id = start_res["run_id"]
+
+    import time
+    for _ in range(40):
+        st = runner.get_run(run_id)
+        if st["status"] not in ("RUNNING", "STOPPING"):
+            break
+        time.sleep(0.1)
+
+    final_state = runner.get_run(run_id)
+    assert final_state["status"] == "FAIL"
+    assert final_state["last_touch"] is not None
+    case_st = final_state["cases"][0]
+    assert case_st["failure_screenshot"].startswith("/reports/replay_shots/fail_")
+    assert case_st["steps"][-1]["status"] == "SKIPPED"
+    assert len(recorded) == 1
+
+    # 验证运行中立即停止（STOPPED + SKIPPED）
+    stop_res = runner.start_run(
+        app_id="app_a",
+        case_items=[{
+            "filename": "test_login_ok.py",
+            "path": case_dir / "test_login_ok.py",
+            "case_dir": case_dir,
+            "title": "停止测试",
+            "app_package": "com.example.test",
+            "steps": [
+                {"id": "step_1", "type": "wait", "label": "长等待", "seconds": 8},
+                {"id": "step_2", "type": "tap", "label": "不应执行", "rel_x": 0.5, "rel_y": 0.5},
+            ],
+        }],
+        device_id="dev_usb_01",
+    )
+    assert stop_res["success"] is True
+    stop_run_id = stop_res["run_id"]
+    time.sleep(0.25)
+    assert runner.stop_run(stop_run_id)["success"] is True
+    for _ in range(30):
+        st2 = runner.get_run(stop_run_id)
+        if st2["status"] not in ("RUNNING", "STOPPING"):
+            break
+        time.sleep(0.1)
+    assert runner.get_run(stop_run_id)["status"] == "STOPPED"
+
+
+def test_local_replay_v2_routes(solid_workspace, monkeypatch):
+    # 无在线真机时 start 拦截返回可读提示
+    monkeypatch.setattr(cases_router, "_list_online_android_devices", lambda: [])
+    no_dev = asyncio.run(cases_router.start_local_replay_run({"app_id": "app_a"}))
+    assert no_dev["success"] is False and "真机" in no_dev["message"]
+
+    # 有在线真机时透传参数调用 runner 并支持查询与停止路由
+    monkeypatch.setattr(cases_router, "_list_online_android_devices", lambda: ["dev_route_1"])
+    captured = {}
+
+    def fake_start_run(**kwargs):
+        captured.update(kwargs)
+        return {"success": True, "run_id": "run_mock_1", "state": {"run_id": "run_mock_1", "status": "RUNNING", "cases": []}}
+
+    monkeypatch.setattr(cases_router.local_replay_runner, "start_run", fake_start_run)
+    monkeypatch.setattr(cases_router.local_replay_runner, "get_run", lambda rid: {"run_id": rid, "status": "RUNNING"} if rid == "run_mock_1" else None)
+    monkeypatch.setattr(cases_router.local_replay_runner, "stop_run", lambda rid: {"success": True, "run_id": rid, "status": "STOPPING"})
+
+    started = asyncio.run(cases_router.start_local_replay_run({"app_id": "app_a", "launch_mode": "current"}))
+    assert started["success"] is True
+    assert captured["device_id"] == "dev_route_1"
+    assert captured["launch_mode"] == "current"
+
+    queried = asyncio.run(cases_router.get_local_replay_run_status("run_mock_1"))
+    assert queried["success"] is True and queried["state"]["status"] == "RUNNING"
+
+    stopped = asyncio.run(cases_router.stop_local_replay_run("run_mock_1"))
+    assert stopped["success"] is True and stopped["status"] == "STOPPING"

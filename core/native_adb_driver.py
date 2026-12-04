@@ -8,7 +8,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Tuple
 from config.settings import settings
 from core import frame_cache
 
@@ -182,18 +182,74 @@ class NativeADBDriver:
             logger.error(f"ADB 指令超时: {' '.join(full_cmd)}")
             raise
 
-    @property
-    def page_source(self) -> str:
-        """通过原生 uiautomator dump 提取当前屏幕控件树 XML（无需安装任何 APK）"""
+    def get_page_source(self, timeout: int = 10) -> str:
+        """通过原生 uiautomator dump 提取当前屏幕控件树 XML（支持可配置超时）"""
         try:
-            self.execute_adb(["shell", "uiautomator", "dump", "/sdcard/window_dump.xml"], timeout=10)
-            res = self.execute_adb(["shell", "cat", "/sdcard/window_dump.xml"], timeout=10)
+            self.execute_adb(["shell", "uiautomator", "dump", "/sdcard/window_dump.xml"], timeout=timeout)
+            res = self.execute_adb(["shell", "cat", "/sdcard/window_dump.xml"], timeout=min(10, timeout + 3))
             xml_text = res.stdout.strip()
             if xml_text.startswith("<?xml") or "<hierarchy" in xml_text:
                 return xml_text
         except Exception as e:
             logger.warning(f"获取原生 UI 树失败: {e}")
         return "<hierarchy></hierarchy>"
+
+    @property
+    def page_source(self) -> str:
+        """通过原生 uiautomator dump 提取当前屏幕控件树 XML（无需安装任何 APK）"""
+        return self.get_page_source(timeout=10)
+
+    def assert_text_visible(self, expected: str, ui_timeout: int = 3) -> Tuple[bool, str, str]:
+        """双模 0 Token 文本可见性断言：优先 UI 树快速检索，失败自动降级本地 VisionOCR"""
+        target = str(expected or "")
+        if not target:
+            return True, "empty", ""
+
+        try:
+            xml_text = self.get_page_source(timeout=ui_timeout)
+            if target in xml_text:
+                return True, "ui_tree", ""
+        except Exception:
+            logger.debug("UI树断言探测异常 @ assert_text_visible", exc_info=True)
+
+        visible_texts: List[str] = []
+        try:
+            png_bytes = self.get_screenshot_as_png()
+            if png_bytes:
+                from core.vision_ocr import VisionOCR
+                elements, _ = VisionOCR.recognize_elements(png_bytes, use_cache=False)
+                visible_texts = [str(el.get("text", "")).strip() for el in (elements or []) if str(el.get("text", "")).strip()]
+                compact_target = target.replace(" ", "")
+                joined = "".join(visible_texts).replace(" ", "")
+                if any(compact_target in t.replace(" ", "") for t in visible_texts) or (compact_target and compact_target in joined):
+                    return True, "ocr", ""
+        except Exception:
+            logger.debug("OCR 文本断言探测异常 @ assert_text_visible", exc_info=True)
+
+        sample = " / ".join(visible_texts[:8]) if visible_texts else "无"
+        return False, "ui_tree+ocr", f"当前屏幕未检测到预期文案「{target}」（UI树与本地OCR均未命中；当前可见文字: {sample}）"
+
+    def find_text_by_ocr(self, target_text: str) -> Optional[Tuple[int, int]]:
+        """0 Token 本地 OCR 视觉定位文本元素中心坐标"""
+        target = str(target_text or "").strip()
+        if not target:
+            return None
+        try:
+            png_bytes = self.get_screenshot_as_png()
+            if not png_bytes:
+                return None
+            from core.vision_ocr import VisionOCR
+            elements, _ = VisionOCR.recognize_elements(png_bytes, use_cache=False)
+            compact_target = target.replace(" ", "")
+            for el in elements or []:
+                el_text = str(el.get("text", "")).strip()
+                if compact_target in el_text.replace(" ", "") or el_text in target:
+                    center = el.get("center")
+                    if isinstance(center, (list, tuple)) and len(center) >= 2:
+                        return int(center[0]), int(center[1])
+        except Exception:
+            logger.debug("OCR 文本坐标定位异常 @ find_text_by_ocr", exc_info=True)
+        return None
 
     def get_screenshot_as_base64(self) -> str:
         """截取真机物理屏幕，返回 base64 字符串（极速高保真）"""
@@ -304,13 +360,26 @@ class NativeADBDriver:
             logger.debug("忽略异常 @ is_app_foreground", exc_info=True)
         return False
 
-    def launch_app(self, package: str, activity: Optional[str] = None):
-        """直接调起真机目标应用前台，零重装零弹窗（支持前台智能就地接管）"""
+    def force_stop_app(self, package: str):
+        """强停指定应用，确保后续冷启动从干净首页起跑"""
+        if not package:
+            return
+        logger.info(f"⏹️ [冷起清场] 强停应用确保干净起跑线: {package}")
+        try:
+            self.execute_adb(["shell", "am", "force-stop", package], timeout=5)
+            time.sleep(0.4)
+        except Exception:
+            logger.debug(f"强停应用异常 ({package}) @ force_stop_app", exc_info=True)
+
+    def launch_app(self, package: str, activity: Optional[str] = None, force_restart: bool = False):
+        """调起真机目标应用前台；force_restart=True 时先强停再干净冷启动"""
         self.ensure_device_awake()
         if not package:
             return
 
-        if self.is_app_foreground(package):
+        if force_restart:
+            self.force_stop_app(package)
+        elif self.is_app_foreground(package):
             logger.info(f"⚡ [就地接管] 目标应用 [{package}] 真正处于前台活跃状态，保留当前页面现场，无需重复冷启动！")
             return
 
@@ -337,7 +406,7 @@ class NativeADBDriver:
             logger.info(f"原生 ADB Monkey 唤起应用: {package}")
             self.execute_adb(["shell", "monkey", "-p", package, "-c", "android.intent.category.LAUNCHER", "1"])
 
-        time.sleep(1.5)
+        time.sleep(1.8 if force_restart else 1.5)
 
     def get_window_size(self) -> Dict[str, int]:
         """获取真机物理屏幕分辨率 (width, height)"""

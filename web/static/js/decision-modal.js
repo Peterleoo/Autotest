@@ -22,10 +22,14 @@ function resolvePmDecision(decisionType) {
     }
 }
 
-// 🌟 0 Token 毫秒级原生用例回放 (统一走 _execute_pytest_script 真机执行并返回报告与日志)
+// 🌟 0 Token 毫秒级原生用例回放 (优先切换本地回归工作台 V2 实时可视化回放)
 async function replaySolidifiedCase(safeRef, btnEl, opts = {}) {
     if (!safeRef) {
         if (typeof showToast === 'function') showToast('缺少测试脚本路径', 'warning');
+        return;
+    }
+    if (typeof window.openLocalCaseAndRun === 'function') {
+        await window.openLocalCaseAndRun(safeRef, opts.appId);
         return;
     }
     if (typeof ensurePipScreenOpen === 'function') ensurePipScreenOpen();

@@ -10,16 +10,8 @@
         const liveRunningSessions = new Set();
         window._conclusionTypewriterState = window._conclusionTypewriterState || {};
 
-        // ================= 桌面端模式切换与本地用例资产看板 =================
+        // ================= 桌面端模式切换（本地回归主控逻辑已抽离至 local-regression.js） =================
         let currentWorkspaceMode = "ai"; // 'ai' or 'local'
-        let allSolidifiedCases = [];
-        let allLocalCaseModules = [];
-        let currentLocalFilterCategory = "ALL";
-        let currentLocalSearchKeyword = "";
-        let selectedLocalCaseFiles = new Set();
-        let isLocalRegressionRunning = false;
-        let localCaseRunStates = {};
-
         let activeAppProjectId = "demo_app";
         let allAppProjects = [];
 
@@ -81,12 +73,22 @@
             }
 
             if (mode === "local") {
+                if (typeof isPipScreenOpen !== "undefined" && isPipScreenOpen && typeof togglePipScreen === "function") {
+                    togglePipScreen();
+                }
                 if (currentActiveApp && currentActiveApp.app_id && currentActiveApp.app_id !== "demo_app") {
                     activeAppProjectId = currentActiveApp.app_id;
                 }
                 updateLocalTargetDevicePill();
                 await loadAppProjects();
                 await loadSolidifiedCasesWorkspace(activeAppProjectId);
+                if (typeof window.onEnterLocalRegressionMode === "function") {
+                    window.onEnterLocalRegressionMode();
+                }
+            } else {
+                if (typeof window.onLeaveLocalRegressionMode === "function") {
+                    window.onLeaveLocalRegressionMode();
+                }
             }
         }
 
@@ -162,342 +164,8 @@
                 if (titleEl) titleEl.innerText = `${displayName} · 本地回归`;
             }
             updateLocalTargetDevicePill();
-            loadSolidifiedCasesWorkspace(projectId);
-        }
-
-        function renderLocalCategoryTabs() {
-            const container = document.getElementById("localCategoryTabs");
-            if (!container) return;
-            const counts = {};
-            allSolidifiedCases.forEach(c => {
-                const mod = c.module || "业务通用";
-                counts[mod] = (counts[mod] || 0) + 1;
-            });
-            const mods = Array.from(new Set([...(allLocalCaseModules || []), ...Object.keys(counts)]));
-            if (currentLocalFilterCategory !== "ALL" && !mods.includes(currentLocalFilterCategory)) {
-                currentLocalFilterCategory = "ALL";
-            }
-            let html = `<span class="local-filter-pill ${currentLocalFilterCategory === 'ALL' ? 'active' : ''}" onclick="filterLocalCases('ALL', this)">全部 (${allSolidifiedCases.length})</span>`;
-            mods.forEach(m => {
-                const esc = escapeHtml(m);
-                const jsM = esc.replace(/'/g, "\\'");
-                html += `<span class="local-filter-pill ${currentLocalFilterCategory === m ? 'active' : ''}" onclick="filterLocalCases('${jsM}', this)">${esc} (${counts[m] || 0})</span>`;
-            });
-            container.innerHTML = html;
-        }
-
-        async function loadSolidifiedCasesWorkspace(appId) {
-            const targetApp = appId || activeAppProjectId || "demo_app";
-            try {
-                const res = await fetch(`/api/solidified_cases?app_id=${encodeURIComponent(targetApp)}`);
-                const data = await res.json();
-                allSolidifiedCases = data.cases || [];
-                allLocalCaseModules = data.modules || [];
-
-                const badge = document.getElementById("localCaseTotalCountBadge");
-                if (badge) badge.innerText = `${allSolidifiedCases.length} 用例`;
-                const wsBadge = document.getElementById("workspaceLocalCasesCount");
-                if (wsBadge) wsBadge.innerText = `${allSolidifiedCases.length} 个已固化脚本`;
-                const topBadge = document.getElementById("topLocalCaseCountBadge");
-                if (topBadge) topBadge.innerText = allSolidifiedCases.length;
-
-                // 清理已失效的选择项
-                const validNames = new Set(allSolidifiedCases.map(c => c.filename));
-                Array.from(selectedLocalCaseFiles).forEach(fn => {
-                    if (!validNames.has(fn)) selectedLocalCaseFiles.delete(fn);
-                });
-
-                renderLocalCategoryTabs();
-                renderLocalCasesWorkspace();
-            } catch (e) {
-                const box = document.getElementById("localCasesWorkspaceList");
-                if (box) box.innerHTML = `<div class="small text-muted p-3 text-center">加载用例异常: ${escapeHtml(e.message || e)}</div>`;
-            }
-        }
-
-        function filterLocalCases(category, element) {
-            currentLocalFilterCategory = category;
-            renderLocalCategoryTabs();
-            renderLocalCasesWorkspace();
-        }
-
-        function onSearchLocalCases(keyword) {
-            currentLocalSearchKeyword = (keyword || "").trim().toLowerCase();
-            renderLocalCasesWorkspace();
-        }
-
-        function getFilteredLocalCases() {
-            return allSolidifiedCases.filter(c => {
-                if (currentLocalFilterCategory !== "ALL" && c.module !== currentLocalFilterCategory) {
-                    return false;
-                }
-                if (currentLocalSearchKeyword) {
-                    const matchText = `${c.title || ''} ${c.filename || ''} ${c.desc || ''} ${c.module || ''} ${c.precondition || ''}`.toLowerCase();
-                    if (!matchText.includes(currentLocalSearchKeyword)) return false;
-                }
-                return true;
-            });
-        }
-
-        function updateLocalBatchButtonLabel() {
-            const filtered = getFilteredLocalCases();
-            const selAllCb = document.getElementById("localSelectAllCheckbox");
-            if (selAllCb) {
-                selAllCb.checked = filtered.length > 0 && filtered.every(c => selectedLocalCaseFiles.has(c.filename));
-                selAllCb.indeterminate = !selAllCb.checked && filtered.some(c => selectedLocalCaseFiles.has(c.filename));
-            }
-            const btn = document.getElementById("btnBatchRunLocal");
-            if (!btn || isLocalRegressionRunning) return;
-            const n = selectedLocalCaseFiles.size;
-            btn.innerHTML = n > 0
-                ? `<i class="bi bi-play-circle-fill"></i><span>回归所选 (${n})</span>`
-                : `<i class="bi bi-play-circle-fill"></i><span>批量回归</span>`;
-        }
-
-        function toggleSelectLocalCase(filename, checked) {
-            if (checked) selectedLocalCaseFiles.add(filename);
-            else selectedLocalCaseFiles.delete(filename);
-            updateLocalBatchButtonLabel();
-        }
-
-        function toggleSelectAllLocalCases(checked) {
-            const filtered = getFilteredLocalCases();
-            filtered.forEach(c => {
-                if (checked) selectedLocalCaseFiles.add(c.filename);
-                else selectedLocalCaseFiles.delete(c.filename);
-            });
-            renderLocalCasesWorkspace();
-        }
-
-        function renderLocalRegressionBanner(state, htmlContent) {
-            const bar = document.getElementById("localRegressionResultBar");
-            if (!bar) return;
-            if (!state) {
-                bar.className = "local-run-banner d-none";
-                bar.innerHTML = "";
-                return;
-            }
-            bar.className = `local-run-banner is-${state}`;
-            bar.innerHTML = htmlContent;
-        }
-
-        function openLocalRunLogTab(filename) {
-            const st = localCaseRunStates[filename] || {};
-            const output = [st.stdout || "", st.stderr || ""].filter(Boolean).join("\n") || "暂无输出内容";
-            openViewerTab({
-                id: `pytest_log_${filename.replace(/[^a-zA-Z0-9_]/g, '_')}`,
-                title: `回放日志 · ${filename}`,
-                type: "log",
-                content: output,
-                filename: `${filename}.log`
-            });
-        }
-
-        function renderLocalCasesWorkspace() {
-            const box = document.getElementById("localCasesWorkspaceList");
-            if (!box) return;
-
-            const filtered = getFilteredLocalCases();
-
-            if (filtered.length === 0) {
-                box.innerHTML = `
-                <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 68px 20px; text-align: center; color: var(--text-dim);">
-                    <i class="bi bi-inbox" style="font-size: 32px; margin-bottom: 12px; opacity: 0.45; color: var(--text-sub);"></i>
-                    <div style="font-size: 13.5px; font-weight: 600; color: var(--text-main); margin-bottom: 6px;">暂无匹配的本地固化回归用例</div>
-                    <div style="font-size: 11.5px; color: var(--text-muted); max-width: 380px; line-height: 1.6;">当前工程或筛选条件下暂无脚本。可在 AI 测试模式跑通流程后点击「保存为本地用例」沉淀。</div>
-                </div>`;
-                updateLocalBatchButtonLabel();
-                return;
-            }
-
-            let html = "";
-            filtered.forEach((c, idx) => {
-                const isP0 = (c.level === "P0");
-                const safeFn = escapeHtml(c.filename).replace(/'/g, "\\'");
-                const safeTitle = escapeHtml(c.title || c.filename).replace(/'/g, "\\'");
-                const safeDesc = escapeHtml(c.desc || '').replace(/'/g, "\\'");
-                const safeApp = escapeHtml(c.app_id || activeAppProjectId).replace(/'/g, "\\'");
-                const cardId = `compactCaseCard_${idx}`;
-                const runState = localCaseRunStates[c.filename] || c.last_run || null;
-                const statusVal = runState ? runState.status : "IDLE";
-
-                let dotClass = "is-idle";
-                let dotTitle = "尚未执行回放";
-                let metricText = "未执行";
-                if (statusVal === "RUNNING") {
-                    dotClass = "is-running";
-                    dotTitle = "正在回放执行中";
-                    metricText = "执行中...";
-                } else if (statusVal === "PASS") {
-                    dotClass = "is-pass";
-                    dotTitle = `最近通过 (${runState.ran_at || ""})`;
-                    metricText = `PASS · ${runState.duration || c.avg_duration || "-"}`;
-                } else if (statusVal === "FAIL") {
-                    dotClass = "is-fail";
-                    dotTitle = `最近失败: ${runState.error_summary || ""}`;
-                    metricText = `FAIL · ${runState.duration || "-"}`;
-                }
-
-                const checkedAttr = selectedLocalCaseFiles.has(c.filename) ? "checked" : "";
-                const missingAssertTag = c.missing_assertion
-                    ? `<span class="case-warn-tag" title="该脚本未检测到 assert 断言，仅做动作回放">无断言</span>`
-                    : "";
-
-                const replayBtnHtml = statusVal === "RUNNING"
-                    ? `<button type="button" class="btn-case-replay" disabled style="opacity:0.7;"><span class="spinner-border spinner-border-sm" style="width:10px;height:10px;"></span><span>回放中</span></button>`
-                    : `<button type="button" class="btn-case-replay" onclick="replayLocalCaseDirect('${safeFn}')" title="在已连接真机上直接运行 Pytest 脚本 (0 Token)"><i class="bi bi-play-fill"></i><span>本地回放</span></button>`;
-
-                const lastRunDetailHtml = runState && statusVal !== "IDLE" && statusVal !== "RUNNING"
-                    ? `<div class="d-flex flex-wrap align-items-center gap-2 mt-1 pt-1" style="border-top: 1px dashed rgba(148,163,184,0.2);">
-                           <span class="fw-medium ${statusVal === 'PASS' ? 'text-success' : 'text-danger'}">${statusVal === 'PASS' ? '最近执行通过' : '最近执行失败'} (${escapeHtml(runState.duration || '-')})</span>
-                           ${runState.error_summary ? `<span class="text-danger text-truncate" style="max-width: 420px;">${escapeHtml(runState.error_summary)}</span>` : ''}
-                           ${runState.stdout ? `<a href="javascript:void(0)" onclick="openLocalRunLogTab('${safeFn}')" class="text-decoration-none">查看输出</a>` : ''}
-                           ${runState.report_url ? `<a href="${escapeHtml(runState.report_url)}" target="_blank" class="text-decoration-none">打开报告</a>` : ''}
-                       </div>`
-                    : "";
-
-                html += `
-                    <div class="case-card-compact" id="${cardId}" onclick="toggleCaseDetails('${cardId}')" title="点击展开前置条件、脚本路径与最近结果">
-                        <div class="case-row-main">
-                            <div class="case-row-left">
-                                <input type="checkbox" class="form-check-input m-0 flex-shrink-0" ${checkedAttr} onclick="event.stopPropagation()" onchange="toggleSelectLocalCase('${safeFn}', this.checked)">
-                                <span class="case-status-indicator ${dotClass}" title="${escapeHtml(dotTitle)}"></span>
-                                <span class="case-id-badge">${escapeHtml(c.id || 'C-' + (idx+1))}</span>
-                                <span class="case-priority-badge ${isP0 ? '' : 'case-priority-p1'}">${isP0 ? 'P0' : escapeHtml(c.level || 'P1')}</span>
-                                <span class="case-title-text" title="${escapeHtml(c.title || '')}">${escapeHtml(c.title || c.filename)}</span>
-                                <span class="case-meta-tag">${escapeHtml(c.module || '通用')}</span>
-                                ${missingAssertTag}
-                                <span class="case-script-name" title="${escapeHtml(c.filename)}">${escapeHtml(c.filename)}</span>
-                                <span class="case-metric-text">${escapeHtml(metricText)}</span>
-                            </div>
-
-                            <div class="case-row-right" onclick="event.stopPropagation()">
-                                ${replayBtnHtml}
-                                <button type="button" class="btn-case-icon" onclick="openEmbeddedCode('${safeFn}', '${safeTitle}', '${safeApp}')" title="查看或核对脚本源码">
-                                    <i class="bi bi-code-slash"></i>
-                                </button>
-                                <button type="button" class="btn-case-icon" onclick="reuseCaseForAi('${safeFn}', '${safeTitle}', '${safeDesc}')" title="以该脚本为基础在 AI 测试模式接续探索">
-                                    <i class="bi bi-robot"></i>
-                                </button>
-                                <button type="button" class="btn-case-icon is-danger" onclick="deleteLocalCaseDirect('${safeFn}', '${safeApp}')" title="删除该本地脚本">
-                                    <i class="bi bi-trash3"></i>
-                                </button>
-                                <button type="button" class="btn-case-expand" onclick="toggleCaseDetails('${cardId}'); event.stopPropagation();" title="展开/收起详情">
-                                    <i class="bi bi-chevron-down"></i>
-                                </button>
-                            </div>
-                        </div>
-
-                        <div class="case-details-drawer">
-                            <div class="d-flex flex-column gap-1">
-                                <div><strong>业务描述：</strong>${escapeHtml(c.desc || '自动化标准测试脚本。')}</div>
-                                ${c.precondition ? `<div><strong>前置条件：</strong>${escapeHtml(c.precondition)}</div>` : ''}
-                                <div class="text-muted font-monospace" style="font-size: 10.5px;">脚本文件: ${escapeHtml(c.app_id || activeAppProjectId)}/${escapeHtml(c.filename)} ${c.size ? '(' + escapeHtml(c.size) + ')' : ''}</div>
-                                ${lastRunDetailHtml}
-                            </div>
-                        </div>
-                    </div>
-                `;
-            });
-
-            box.innerHTML = html;
-            updateLocalBatchButtonLabel();
-        }
-
-        function toggleCaseDetails(cardId) {
-            const card = document.getElementById(cardId);
-            if (card) {
-                card.classList.toggle("expanded");
-            }
-        }
-
-        function reuseCaseForAi(filename, title, desc) {
-            switchMainWorkspaceMode('ai');
-            const promptText = `基于本地沉淀脚本 ${filename}（${title}）作为前置准备，在此业务链路上接续执行以下深度探索与边界测试：`;
-            fillPrompt(promptText);
-        }
-
-        async function deleteLocalCaseDirect(filename, appId) {
-            if (!confirm(`确定删除本地回归脚本「${filename}」吗？此操作不可撤销。`)) return;
-            try {
-                const form = new FormData();
-                form.append("filename", filename);
-                if (appId || activeAppProjectId) form.append("app_id", appId || activeAppProjectId);
-                const res = await fetch("/api/solidified_cases/delete", { method: "POST", body: form });
-                const data = await res.json();
-                if (data.success) {
-                    selectedLocalCaseFiles.delete(filename);
-                    delete localCaseRunStates[filename];
-                    renderLocalRegressionBanner("pass", `<span><i class="bi bi-check-circle-fill text-success me-1"></i>${escapeHtml(data.message)}</span><button class="btn btn-xs btn-outline-secondary py-0 px-2" onclick="renderLocalRegressionBanner(null)">关闭</button>`);
-                    await loadAppProjects();
-                    await loadSolidifiedCasesWorkspace(activeAppProjectId);
-                } else {
-                    renderLocalRegressionBanner("fail", `<span><i class="bi bi-x-circle-fill text-danger me-1"></i>${escapeHtml(data.message || '删除失败')}</span>`);
-                }
-            } catch (e) {
-                renderLocalRegressionBanner("fail", `<span>删除请求异常: ${escapeHtml(e.message || e)}</span>`);
-            }
-        }
-
-        async function replayLocalCaseDirect(filename) {
-            if (isLocalRegressionRunning) {
-                renderLocalRegressionBanner("fail", `<span><i class="bi bi-hourglass-split me-1"></i>已有回归任务正在执行中，请等待当前回放完成</span>`);
-                return;
-            }
-            const { deviceId, appPackage } = getLocalTargetContext();
-            if (typeof ensurePipScreenOpen === "function") ensurePipScreenOpen();
-
-            isLocalRegressionRunning = true;
-            localCaseRunStates[filename] = { status: "RUNNING" };
-            renderLocalCasesWorkspace();
-            renderLocalRegressionBanner(
-                "running",
-                `<div class="d-flex align-items-center gap-2"><span class="spinner-border spinner-border-sm"></span><span>正在真机 ${escapeHtml(deviceId || '自动探测')} 上执行原生回放：<strong>${escapeHtml(filename)}</strong> (0 Token)...</span></div>`
-            );
-
-            try {
-                const form = new FormData();
-                form.append("filename", filename);
-                if (activeAppProjectId) form.append("app_id", activeAppProjectId);
-                if (deviceId) form.append("device_id", deviceId);
-                if (appPackage) form.append("app_package", appPackage);
-
-                const res = await fetch("/api/run_pytest", { method: "POST", body: form });
-                const data = await res.json();
-                const isPass = !!data.success;
-                const safeFn = escapeHtml(filename).replace(/'/g, "\\'");
-
-                localCaseRunStates[filename] = {
-                    status: data.status || (isPass ? "PASS" : "FAIL"),
-                    duration: data.duration || "-",
-                    report_url: data.report_url || "",
-                    stdout: data.stdout || "",
-                    stderr: data.stderr || "",
-                    error_summary: data.error_summary || (!isPass ? (data.message || "") : ""),
-                    ran_at: data.ran_at || ""
-                };
-
-                const actionsHtml = `
-                    <div class="d-flex align-items-center gap-2 flex-shrink-0">
-                        ${data.stdout ? `<button class="btn btn-xs btn-outline-secondary py-0 px-2" style="font-size:11px;" onclick="openLocalRunLogTab('${safeFn}')">查看输出</button>` : ''}
-                        ${data.report_url ? `<a class="btn btn-xs btn-outline-secondary py-0 px-2" style="font-size:11px;" href="${escapeHtml(data.report_url)}" target="_blank">HTML报告</a>` : ''}
-                    </div>
-                `;
-                renderLocalRegressionBanner(
-                    isPass ? "pass" : "fail",
-                    `<div class="text-truncate"><i class="bi ${isPass ? 'bi-check-circle-fill text-success' : 'bi-x-circle-fill text-danger'} me-1.5"></i><strong>${escapeHtml(data.message || filename)}</strong>${(!isPass && data.error_summary) ? `<span class="ms-2 text-muted small">${escapeHtml(data.error_summary)}</span>` : ''}</div>${actionsHtml}`
-                );
-                if (!isPass && data.stdout) {
-                    openLocalRunLogTab(filename);
-                }
-                await loadSolidifiedCasesWorkspace(activeAppProjectId);
-            } catch (e) {
-                localCaseRunStates[filename] = { status: "FAIL", error_summary: e.message || String(e) };
-                renderLocalRegressionBanner("fail", `<span><i class="bi bi-x-circle-fill text-danger me-1"></i>本地回放请求异常: ${escapeHtml(e.message || e)}</span>`);
-                renderLocalCasesWorkspace();
-            } finally {
-                isLocalRegressionRunning = false;
-                updateLocalBatchButtonLabel();
+            if (typeof loadSolidifiedCasesWorkspace === "function") {
+                loadSolidifiedCasesWorkspace(projectId);
             }
         }
 
@@ -571,80 +239,6 @@
             ripple.classList.add("active");
             const statusEl = document.getElementById("floatingDeviceStatus");
             if (statusEl && label) statusEl.innerText = label;
-        }
-
-        // 真实本地批量回归（支持勾选子集、按分类、绑定当前工程与在线真机）
-        async function runBatchLocalRegression(category) {
-            if (isLocalRegressionRunning) return;
-            const cat = category || currentLocalFilterCategory || "ALL";
-            const { deviceId, appPackage } = getLocalTargetContext();
-            const selectedArr = Array.from(selectedLocalCaseFiles);
-            const targetCount = selectedArr.length > 0 ? selectedArr.length : getFilteredLocalCases().length;
-
-            if (targetCount === 0) {
-                renderLocalRegressionBanner("fail", `<span><i class="bi bi-exclamation-circle text-danger me-1"></i>当前筛选范围内没有可执行用例</span>`);
-                return;
-            }
-            if (typeof ensurePipScreenOpen === "function") ensurePipScreenOpen();
-
-            const btn = document.getElementById("btnBatchRunLocal");
-            isLocalRegressionRunning = true;
-            if (btn) {
-                btn.disabled = true;
-                btn.innerHTML = `<span class="spinner-border spinner-border-sm me-1" style="width: 10px; height: 10px;"></span> 正在真机批量回归 (${targetCount})...`;
-            }
-            renderLocalRegressionBanner(
-                "running",
-                `<div class="d-flex align-items-center gap-2"><span class="spinner-border spinner-border-sm"></span><span>正在真机 ${escapeHtml(deviceId || '自动探测')} 上顺序执行 ${targetCount} 条本地回归脚本 (0 Token)...</span></div>`
-            );
-
-            try {
-                const bodyPayload = {
-                    app_id: activeAppProjectId,
-                    category: cat,
-                    device_id: deviceId || undefined,
-                    app_package: appPackage || undefined
-                };
-                if (selectedArr.length > 0) {
-                    bodyPayload.filenames = selectedArr;
-                }
-                const res = await fetch("/api/solidified_cases/batch_run", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify(bodyPayload)
-                });
-                const data = await res.json();
-                if (data.completed) {
-                    (data.results || []).forEach(r => {
-                        localCaseRunStates[r.filename] = {
-                            status: r.status,
-                            duration: r.duration,
-                            report_url: r.report_url || "",
-                            error_summary: r.error_summary || ""
-                        };
-                    });
-                    const allPassed = data.failed === 0;
-                    const firstFail = (data.results || []).find(r => r.status === "FAIL");
-                    renderLocalRegressionBanner(
-                        allPassed ? "pass" : "fail",
-                        `<div class="text-truncate">
-                            <i class="bi ${allPassed ? 'bi-check-circle-fill text-success' : 'bi-x-circle-fill text-danger'} me-1.5"></i>
-                            <strong>批量回归完成：${data.passed}/${data.total} 通过 (${escapeHtml(data.pass_rate || '')}) · 耗时 ${escapeHtml(data.duration || '-')}</strong>
-                            ${firstFail && firstFail.error_summary ? `<span class="ms-2 text-muted small">${escapeHtml(firstFail.filename)}: ${escapeHtml(firstFail.error_summary)}</span>` : ''}
-                        </div>
-                        <button class="btn btn-xs btn-outline-secondary py-0 px-2 flex-shrink-0" style="font-size:11px;" onclick="renderLocalRegressionBanner(null)">收起</button>`
-                    );
-                    await loadSolidifiedCasesWorkspace(activeAppProjectId);
-                } else {
-                    renderLocalRegressionBanner("fail", `<span><i class="bi bi-x-circle-fill text-danger me-1"></i>${escapeHtml(data.message || "批量回归未能启动")}</span>`);
-                }
-            } catch (e) {
-                renderLocalRegressionBanner("fail", `<span>批量回归请求异常: ${escapeHtml(e.message || e)}</span>`);
-            } finally {
-                isLocalRegressionRunning = false;
-                if (btn) btn.disabled = false;
-                updateLocalBatchButtonLabel();
-            }
         }
 
                 // ================= 4. Codex-style 多页签沉浸式检视器引擎 (Tabbed Document Viewer) =================
@@ -1247,15 +841,6 @@
                 window.open(url, '_blank');
             } else {
                 alert("全景评测报告查看：请在本地用例看板中查看已归档的报告资产。");
-            }
-        }
-
-        function openEmbeddedCode(filename, title) {
-            switchMainWorkspaceMode('local');
-            const searchInput = document.getElementById('localCaseSearchInput');
-            if (searchInput && filename) {
-                searchInput.value = filename;
-                onSearchLocalCases(filename);
             }
         }
 

@@ -17,6 +17,7 @@ from web.path_safety import safe_path
 from core.task_common import SESSIONS_STORE_DIR
 from config.settings import settings
 from ai_engine.solidifier import Solidifier
+from core.local_replay_runner import local_replay_runner, parse_steps_from_py, steps_to_action_history
 from core.report_generator import REPORTS_DIR
 from core.document_extractor import DocumentExtractor
 from core.test_spec_synthesizer import TestSpecSynthesizer
@@ -684,6 +685,15 @@ async def get_solidified_cases(app_id: Optional[str] = None):
                 missing_assertion = False
 
         sort_ts, time_display = parse_case_timestamp(f, meta)
+        meta_steps = meta.get("steps")
+        if isinstance(meta_steps, list) and meta_steps:
+            step_count = len(meta_steps)
+        else:
+            try:
+                step_count = len(parse_steps_from_py(f))
+            except Exception:
+                logger.debug(f"计算用例步骤数跳过 ({f.name})", exc_info=True)
+                step_count = 0
 
         cases.append({
             "filename": f.name,
@@ -695,6 +705,7 @@ async def get_solidified_cases(app_id: Optional[str] = None):
             "time_display": time_display,
             "created_at": meta.get("created_at") or time_display,
             "missing_assertion": bool(missing_assertion),
+            "step_count": step_count,
             "last_run": meta.get("last_run"),
             **meta
         })
@@ -857,6 +868,7 @@ async def save_session_to_local_case(
         "session_id": session_id,
         "app_id": app_id,
         "app_package": session.get("app_package") or "",
+        "steps": parse_steps_from_py(solid_file),
         "created_at": now_str,
         "timestamp": now_dt.timestamp(),
         "missing_assertion": missing_assertion
@@ -1075,6 +1087,16 @@ async def save_solidified_case(filename: str = Form(...), content: str = Form(..
     target = safe_path(base_dir, safe_name)
     try:
         target.write_text(content, encoding="utf-8")
+        try:
+            meta = load_cases_metadata(base_dir)
+            if safe_name in meta and isinstance(meta[safe_name], dict):
+                meta[safe_name]["steps"] = parse_steps_from_py(target)
+                meta[safe_name]["missing_assertion"] = (
+                    "assert " not in content and "robust_assert_text" not in content
+                )
+                save_cases_metadata(meta, base_dir)
+        except Exception:
+            logger.debug("同步源码解析步骤跳过 @ save_solidified_case", exc_info=True)
         return {"success": True, "filename": safe_name, "app_id": base_dir.name, "message": f"脚本 [{safe_name}] 已成功保存到本地脚本库"}
     except Exception as e:
         return {"success": False, "message": f"保存脚本失败: {e}"}
@@ -1117,3 +1139,256 @@ def run_pytest(
         device_id=clean_dev_id,
         app_package=resolved_pkg,
     )
+
+
+def _record_local_run_result(case_item: Dict[str, Any], case_snapshot: Dict[str, Any]):
+    """将 V2 实时回放引擎单条用例结果持久化至 cases_metadata.json 与报告索引"""
+    case_dir = Path(case_item["case_dir"])
+    filename = case_item["filename"]
+    status = case_snapshot.get("status") or "FAIL"
+    duration = case_snapshot.get("duration") or "0.00s"
+    ran_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    err_summary = case_snapshot.get("error_summary") or ""
+    shot_url = case_snapshot.get("failure_screenshot") or ""
+
+    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    ts_str = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:18]
+    meta_data = {
+        "title": f"【本地回归】{filename}",
+        "goal": case_item.get("title") or filename,
+        "mode": "本地回归 V2",
+        "status": status,
+        "pass_rate": "100%" if status == "PASS" else "0%",
+        "duration": duration,
+        "created_at": ran_at,
+    }
+    try:
+        (REPORTS_DIR / f"pytest_report_{ts_str}.json").write_text(
+            json.dumps(meta_data, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+    except Exception:
+        logger.debug("写入本地回归报告索引跳过 @ _record_local_run_result", exc_info=True)
+
+    try:
+        cases_meta = load_cases_metadata(case_dir)
+        entry = cases_meta.get(filename, {})
+        entry["avg_duration"] = duration
+        if status in ("PASS", "FAIL"):
+            entry["pass_rate"] = "100%" if status == "PASS" else "0%"
+        entry["last_run"] = {
+            "status": status,
+            "duration": duration,
+            "report_url": case_snapshot.get("report_url") or "",
+            "ran_at": ran_at,
+            "error_summary": err_summary,
+            "failure_screenshot": shot_url,
+            "steps": case_snapshot.get("steps") or [],
+        }
+        cases_meta[filename] = entry
+        save_cases_metadata(cases_meta, case_dir)
+    except Exception:
+        logger.debug("回写 V2 用例运行元数据跳过 @ _record_local_run_result", exc_info=True)
+
+
+@router.get("/api/local_replay/case_detail")
+async def get_local_replay_case_detail(filename: str, app_id: Optional[str] = None):
+    """获取单条本地用例的结构化步骤、源码与最近运行结果"""
+    clean_app_id = _norm_opt_str(app_id)
+    script_path, case_dir = _resolve_solidified_script(filename, clean_app_id)
+    if not script_path.exists() or not script_path.is_file():
+        return JSONResponse(status_code=404, content={"success": False, "message": "脚本不存在"})
+
+    metadata = load_cases_metadata(case_dir)
+    meta = dict(metadata.get(script_path.name) or {})
+    code = script_path.read_text(encoding="utf-8")
+
+    # 始终以脚本 AST 解析为准保持源码与步骤一致；仅当 AST 不可解析时兜底读 metadata["steps"]
+    ast_steps = parse_steps_from_py(script_path)
+    steps = ast_steps if ast_steps else (meta.get("steps") if isinstance(meta.get("steps"), list) else [])
+
+    resolved_pkg = _resolve_app_package_for_dir(
+        clean_app_id or case_dir.name,
+        case_dir=case_dir,
+        filename=script_path.name,
+    )
+    missing_assert = not any(s.get("type") == "assert_text" for s in steps) and (
+        "assert " not in code and "robust_assert_text" not in code
+    )
+
+    return {
+        "success": True,
+        "filename": script_path.name,
+        "app_id": case_dir.name,
+        "app_package": resolved_pkg,
+        "title": meta.get("title") or script_path.stem,
+        "module": meta.get("module") or "业务通用",
+        "level": meta.get("level") or "P1",
+        "desc": meta.get("desc") or f"针对 {script_path.stem} 的本地回归测试用例",
+        "precondition": meta.get("precondition") or "待测 App 启动就绪。",
+        "steps": steps,
+        "code": code,
+        "last_run": meta.get("last_run"),
+        "missing_assertion": missing_assert,
+    }
+
+
+@router.post("/api/local_replay/case_steps")
+async def save_local_replay_case_steps(payload: Dict[str, Any] = Body(...)):
+    """保存可视化步骤清单并同步重写对应的固化 .py 脚本（保持原文件名不变）"""
+    filename = str(payload.get("filename") or "").strip()
+    clean_app_id = _norm_opt_str(payload.get("app_id"))
+    steps = payload.get("steps")
+    if not filename:
+        return JSONResponse(status_code=400, content={"success": False, "message": "缺少 filename"})
+    if not isinstance(steps, list):
+        return JSONResponse(status_code=400, content={"success": False, "message": "steps 必须为数组"})
+
+    script_path, case_dir = _resolve_solidified_script(filename, clean_app_id)
+    if not script_path.exists() or not script_path.is_file():
+        return JSONResponse(status_code=404, content={"success": False, "message": f"脚本不存在: {filename}"})
+
+    metadata = load_cases_metadata(case_dir)
+    entry = dict(metadata.get(script_path.name) or {})
+    if payload.get("title") is not None:
+        entry["title"] = str(payload["title"]).strip() or script_path.stem
+    if payload.get("module") is not None:
+        entry["module"] = str(payload["module"]).strip() or "业务通用"
+    if payload.get("desc") is not None:
+        entry["desc"] = str(payload["desc"]).strip()
+    if payload.get("precondition") is not None:
+        entry["precondition"] = str(payload["precondition"]).strip()
+
+    action_history = steps_to_action_history(steps)
+    goal_text = entry.get("desc") or entry.get("title") or script_path.stem
+    gen_file = Solidifier.solidify_test_case(
+        case_name=script_path.stem,
+        goal=goal_text,
+        action_history=action_history,
+        output_dir=case_dir,
+    )
+    new_code = gen_file.read_text(encoding="utf-8")
+    if gen_file.resolve() != script_path.resolve():
+        script_path.write_text(new_code, encoding="utf-8")
+        try:
+            gen_file.unlink()
+        except Exception:
+            logger.debug("清理临时生成文件跳过 @ save_local_replay_case_steps", exc_info=True)
+
+    synced_steps = parse_steps_from_py(script_path)
+    missing_assert = not any(s.get("type") == "assert_text" for s in synced_steps)
+    entry["steps"] = synced_steps
+    entry["missing_assertion"] = missing_assert
+    metadata[script_path.name] = entry
+    save_cases_metadata(metadata, case_dir)
+
+    return {
+        "success": True,
+        "filename": script_path.name,
+        "app_id": case_dir.name,
+        "steps": synced_steps,
+        "code": script_path.read_text(encoding="utf-8"),
+        "missing_assertion": missing_assert,
+        "message": "步骤与自动化脚本已同步保存",
+    }
+
+
+@router.post("/api/local_replay/start")
+async def start_local_replay_run(payload: Dict[str, Any] = Body(default={})):
+    """异步启动本地回归 V2 任务，立即返回 run_id 供前端轮询实时进度"""
+    clean_app_id = _norm_opt_str(payload.get("app_id"))
+    launch_mode = "current" if str(payload.get("launch_mode") or "restart").lower() == "current" else "restart"
+    req_filenames = payload.get("filenames")
+
+    if clean_app_id:
+        target_dir = safe_path(settings.SOLIDIFIED_DIR, clean_app_id)
+        if not target_dir.exists():
+            return {"success": False, "message": f"未找到工程 [{clean_app_id}] 的本地用例目录"}
+    else:
+        target_dir = settings.SOLIDIFIED_DIR / "demo_app"
+        if not target_dir.exists() or not list(target_dir.glob("*.py")):
+            target_dir = settings.SOLIDIFIED_DIR
+
+    metadata = load_cases_metadata(target_dir)
+    case_items: List[Dict[str, Any]] = []
+
+    if isinstance(req_filenames, list) and req_filenames:
+        for fn in req_filenames:
+            script_path, case_dir = _resolve_solidified_script(str(fn), clean_app_id)
+            if script_path.exists() and script_path.is_file() and script_path.suffix == ".py":
+                c_meta = load_cases_metadata(case_dir).get(script_path.name, {})
+                c_pkg = _norm_opt_str(payload.get("app_package")) or _resolve_app_package_for_dir(
+                    clean_app_id or case_dir.name,
+                    case_dir=case_dir,
+                    filename=script_path.name,
+                )
+                case_items.append({
+                    "filename": script_path.name,
+                    "path": script_path,
+                    "case_dir": case_dir,
+                    "title": c_meta.get("title") or script_path.stem,
+                    "app_package": c_pkg,
+                    "steps": parse_steps_from_py(script_path),
+                })
+    else:
+        for f in sorted(target_dir.glob("*.py")):
+            c_meta = metadata.get(f.name, {})
+            c_pkg = _norm_opt_str(payload.get("app_package")) or _resolve_app_package_for_dir(
+                clean_app_id or target_dir.name,
+                case_dir=target_dir,
+                filename=f.name,
+            )
+            case_items.append({
+                "filename": f.name,
+                "path": f,
+                "case_dir": target_dir,
+                "title": c_meta.get("title") or f.stem,
+                "app_package": c_pkg,
+                "steps": parse_steps_from_py(f),
+            })
+
+    if not case_items:
+        return {"success": False, "message": "未找到可执行的目标脚本"}
+
+    device_id = _norm_opt_str(payload.get("device_id"))
+    if device_id in ("auto", "default", "mock-device", "local-simulator"):
+        device_id = None
+    if not device_id:
+        online_devs = await asyncio.to_thread(_list_online_android_devices)
+        if not online_devs:
+            return {
+                "success": False,
+                "message": "未检测到在线 Android 真机，请连接 USB 真机并开启 USB 调试后重试",
+            }
+        device_id = online_devs[0]
+
+    top_pkg = _norm_opt_str(payload.get("app_package")) or case_items[0].get("app_package") or ""
+    return local_replay_runner.start_run(
+        app_id=target_dir.name,
+        case_items=case_items,
+        device_id=device_id,
+        app_package=top_pkg,
+        launch_mode=launch_mode,
+        on_case_finished=_record_local_run_result,
+        pytest_fallback_executor=lambda p, d, dev, pkg: _execute_pytest_script(
+            p, d, device_id=dev, app_package=pkg
+        ),
+    )
+
+
+@router.get("/api/local_replay/runs/{run_id}")
+async def get_local_replay_run_status(run_id: str):
+    """查询指定本地回归任务的实时执行进度"""
+    state = local_replay_runner.get_run(run_id)
+    if not state:
+        return JSONResponse(status_code=404, content={"success": False, "message": f"未找到回归任务: {run_id}"})
+    return {"success": True, "state": state}
+
+
+@router.post("/api/local_replay/runs/{run_id}/stop")
+async def stop_local_replay_run(run_id: str):
+    """中止正在运行中的本地回归任务"""
+    res = local_replay_runner.stop_run(run_id)
+    if not res.get("success"):
+        return JSONResponse(status_code=404, content=res)
+    return res

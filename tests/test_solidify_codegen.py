@@ -49,7 +49,22 @@ def test_generated_script_parses_with_quotes_and_newlines(tmp_path):
     source = path.read_text(encoding="utf-8")
     tree = ast.parse(source)
     assert "\nimport os" not in source
-    asserted = [n.test.left.value for n in ast.walk(tree) if isinstance(n, ast.Assert) and isinstance(n.test, ast.Compare) and isinstance(n.test.left, ast.Constant)]
+    asserted = [
+        n.test.left.value
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Assert)
+        and isinstance(n.test, ast.Compare)
+        and isinstance(n.test.left, ast.Constant)
+    ]
+    asserted.extend(
+        n.args[1].value
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Name)
+        and n.func.id == "robust_assert_text"
+        and len(n.args) >= 2
+        and isinstance(n.args[1], ast.Constant)
+    )
     assert "我's 页面" in asserted
 
 
@@ -91,7 +106,7 @@ def test_save_uses_observed_anchor_and_tap_text(tmp_path):
         source = next(tmp_path.rglob(data["filename"])).read_text(encoding="utf-8")
         ast.parse(source)
         assert "text='我同意'" in source and "res_id='com.demo:id/agree'" in source
-        assert "assert '首页' in driver.page_source" in source
+        assert "robust_assert_text(driver, '首页')" in source
         assert "进入'我的'页面" not in source.split("def test_", 1)[1].split('"""', 2)[2]
     finally:
         task_mgr.sessions.pop(sid, None)
@@ -105,7 +120,8 @@ def test_save_marks_missing_assertion_without_anchors(tmp_path):
         data = asyncio.run(save_session_to_local_case(sid))
         assert data["success"] is True and data["missing_assertion"] is True
         source = next(tmp_path.rglob(data["filename"])).read_text(encoding="utf-8")
-        assert "page_source" not in source.split("def test_", 1)[1]
+        body_code = source.split("def test_", 1)[1]
+        assert "page_source" not in body_code and "robust_assert_text" not in body_code
         assert "text=None" in source  # AI 动作描述不应被当作控件文字
     finally:
         task_mgr.sessions.pop(sid, None)
