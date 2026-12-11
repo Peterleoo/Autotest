@@ -15,6 +15,7 @@ class LLMClient:
     统一多模型客户端：支持 Antigravity / DeepSeek / Claude / OpenAI 等
     """
     _vision_unsupported_models: set = set()
+    _responses_only_endpoints: set = set()
 
     @staticmethod
     def _is_image_unsupported_error(err: Exception) -> bool:
@@ -107,9 +108,10 @@ class LLMClient:
         else: # 默认 fallback 为 openai 兼容协议
             try:
                 from openai import OpenAI
+                self._openai_base_url = openai_base_url(ai_config.OPENAI_BASE_URL)
                 self.client = OpenAI(
                     api_key=ai_config.OPENAI_API_KEY,
-                    base_url=openai_base_url(ai_config.OPENAI_BASE_URL),
+                    base_url=self._openai_base_url,
                     timeout=ai_config.TIMEOUT,
                     max_retries=1,
                     default_headers={"User-Agent": "codex_cli_rs", "originator": "codex_cli_rs"},
@@ -330,7 +332,15 @@ class LLMClient:
                 protocol = ai_config.OPENAI_API_PROTOCOL if self.provider == "openai" else "auto"
                 if protocol not in ("auto", "chat", "responses"):
                     raise ValueError(f"不支持的 OPENAI_API_PROTOCOL: {protocol}")
-                if protocol == "responses":
+                endpoint_key = (
+                    openai_base_url(getattr(self, "_openai_base_url", "") or ai_config.OPENAI_BASE_URL),
+                    self.model_name,
+                )
+                if protocol == "responses" or (
+                    self.provider == "openai"
+                    and protocol == "auto"
+                    and endpoint_key in self._responses_only_endpoints
+                ):
                     return _call_responses(use_image)
                 try:
                     response = self.client.chat.completions.create(
@@ -343,7 +353,8 @@ class LLMClient:
                     if (self.provider == "openai" and protocol == "auto"
                             and getattr(err, "status_code", None) == 400
                             and "chat_completions_disabled" in str(err).lower()):
-                        logger.info("服务端禁用 Chat Completions，切换到 Responses 流式接口")
+                        self._responses_only_endpoints.add(endpoint_key)
+                        logger.info("服务端禁用 Chat Completions，已记住并切换到 Responses 流式接口")
                         return _call_responses(use_image)
                     raise
                 self._report_usage(TokenUsage.from_openai(getattr(response, "usage", None), self.model_name))

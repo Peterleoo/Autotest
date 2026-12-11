@@ -6916,6 +6916,12 @@ function renderChatStream(sessionData) {
             } else if (provider === "deepseek") {
                 if (titleEl) titleEl.innerHTML = `<i class="bi bi-cpu me-1 text-success"></i>配置 DeepSeek 官方 API 参数`;
                 if (keyAndUrlRow) keyAndUrlRow.classList.remove("d-none");
+                if (keyInput) {
+                    keyInput.value = "";
+                    keyInput.placeholder = currentSystemConfig?.deepseek?.ready
+                        ? "已配置 API Key（留空保持不变）"
+                        : "输入 API Key";
+                }
                 if (urlInput) {
                     urlInput.value = "";
                     urlInput.placeholder = "https://api.deepseek.com";
@@ -6923,6 +6929,12 @@ function renderChatStream(sessionData) {
             } else {
                 if (titleEl) titleEl.innerHTML = `<i class="bi bi-sliders me-1 text-warning"></i>配置第三方 / OpenAI 兼容网关`;
                 if (keyAndUrlRow) keyAndUrlRow.classList.remove("d-none");
+                if (keyInput) {
+                    keyInput.value = "";
+                    keyInput.placeholder = currentSystemConfig?.openai?.ready
+                        ? "已配置 API Key（留空保持不变）"
+                        : "输入 API Key";
+                }
                 if (urlInput) {
                     urlInput.value = currentSystemConfig?.openai?.base_url || "";
                     urlInput.placeholder = "https://api.openai.com/v1 或自建中转地址";

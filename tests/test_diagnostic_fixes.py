@@ -139,8 +139,10 @@ def test_consecutive_tap_unchanged_still_triggers_device_learning(monkeypatch):
     assert "触控拦截" in res["error_reason"]
 
 
-def test_text_only_model_auto_downgrades_without_hermes_fallback():
+def test_text_only_model_auto_downgrades_without_hermes_fallback(monkeypatch):
     """纯文本模型遇到不支持 image input 报错时，应自动纯文本重试成功而不 fallback 到 hermes"""
+    monkeypatch.setenv("OPENAI_API_PROTOCOL", "chat")
+    monkeypatch.setattr(LLMClient, "_responses_only_endpoints", set())
     LLMClient._vision_unsupported_models.discard("GLM-5.3-Flash-Test")
     client = LLMClient.__new__(LLMClient)
     client.provider = "openai"

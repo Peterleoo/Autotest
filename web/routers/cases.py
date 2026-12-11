@@ -239,7 +239,8 @@ async def list_test_suites_endpoint():
         return JSONResponse(status_code=500, content={"success": False, "message": f"获取套件列表失败: {str(e)}"})
 
 
-@router.api_route("/api/ai/suggest_cases", methods=["GET", "POST"])
+@router.get("/api/ai/suggest_cases", operation_id="suggest_cases_get")
+@router.post("/api/ai/suggest_cases", operation_id="suggest_cases_post")
 async def suggest_cases(request: Request, app_name: Optional[str] = None, package_name: Optional[str] = None):
     """AI 测试用例助手：针对当前应用生成端到端业务旅程套件与单点精选用例 (Journey Synthesizer)"""
     if not app_name:

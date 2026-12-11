@@ -15,6 +15,7 @@ def make_client(chat, responses):
 
 
 def test_disabled_chat_switches_to_streaming_responses(monkeypatch):
+    monkeypatch.setattr(LLMClient, '_responses_only_endpoints', set())
     monkeypatch.setenv('OPENAI_API_PROTOCOL', 'auto')
     class Disabled(Exception):
         status_code = 400
@@ -138,3 +139,46 @@ def test_fetch_models_normalizes_responses_suffix(monkeypatch):
     monkeypatch.setattr(urllib.request, 'urlopen', fake_http_err)
     res_401 = fetch_remote_models(provider='openai', api_key='sk-bad', base_url='https://api.example.test/v1')
     assert res_401['success'] is False and '401' in res_401['message']
+
+
+def test_auto_protocol_caches_responses_only_endpoint(monkeypatch):
+    monkeypatch.setattr(LLMClient, '_responses_only_endpoints', set())
+    monkeypatch.setenv('OPENAI_API_PROTOCOL', 'auto')
+    monkeypatch.setenv('OPENAI_BASE_URL', 'https://cache.example.test/v1')
+
+    class Disabled(Exception):
+        status_code = 400
+
+    chat_calls = 0
+    responses_calls = 0
+
+    def chat(**kwargs):
+        nonlocal chat_calls
+        chat_calls += 1
+        raise Disabled('chat_completions_disabled')
+
+    def responses(**kwargs):
+        nonlocal responses_calls
+        responses_calls += 1
+        return iter([
+            NS(type='response.completed', response=NS(output_text='{"action": "done"}', usage=None)),
+        ])
+
+    client = make_client(chat, responses)
+    assert client.chat_decision('system', 'user')['action'] == 'done'
+    assert client.chat_decision('system', 'user')['action'] == 'done'
+    assert chat_calls == 1
+    assert responses_calls == 2
+
+
+def test_openapi_has_no_duplicate_operation_id_warning():
+    import warnings
+    from web.app import app
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        schema = app.openapi()
+
+    assert '/api/ai/suggest_cases' in schema.get('paths', {})
+    dup_warnings = [w for w in caught if 'Duplicate Operation ID' in str(w.message)]
+    assert dup_warnings == []
