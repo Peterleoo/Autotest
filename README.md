@@ -4,8 +4,11 @@
 [![FastAPI](https://img.shields.io/badge/Web-FastAPI%20%2B%20Bootstrap5-009688.svg)](https://fastapi.tiangolo.com/)
 [![ADB Driver](https://img.shields.io/badge/Driver-Native%20ADB%20Speed-success.svg)](https://developer.android.com/tools/adb)
 [![Zero Token Regression](https://img.shields.io/badge/Solidified-Zero%20Token%20Replay-orange.svg)](tests/solidified/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 **Autotest AI** 是一套面向移动端应用的**AI 自动化测试与脚本固化工作台**（当前以 Android 真机为主，iOS 流程尚为演示）。融合大语言模型（Hermes、Gemini / Antigravity、本机 Codex、DeepSeek、Claude、OpenAI 等）与原生 ADB 极速真机驱动，实现**“自然语言意图驱动 ➔ 多模态真机全自动测试 ➔ 智能自然语言问答式诊断 ➔ 零 Token 确定性 Python 脚本一键固化”**的全链路闭环。
+
+> **Autotest AI** is an open-source mobile UI automation and deterministic regression-testing workbench for Android real devices, combining natural-language LLM/Codex planning, native ADB control, layered UI-tree + OCR perception, and one-click solidification into zero-token Python pytest scripts.
 
 > 按代码核对的完整功能清单与现状说明见 [docs/FEATURES.md](docs/FEATURES.md)。
 
